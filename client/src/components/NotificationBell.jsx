@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Bell, Trash2, CheckCircle2, CheckCheck } from 'lucide-react';
 import { notificationService } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
@@ -9,7 +9,70 @@ export default function NotificationBell() {
     const [unreadCount, setUnreadCount] = useState(0);
     const [isOpen, setIsOpen] = useState(false);
     const [filter, setFilter] = useState('all'); // 'all' | 'unread'
+    const [panelStyle, setPanelStyle] = useState({
+        width: 'min(380px, calc(100vw - 24px))',
+        maxHeight: 'min(500px, calc(100vh - 32px))',
+        top: '100%',
+        left: 0
+    });
     const dropdownRef = useRef(null);
+    const buttonRef = useRef(null);
+
+    const updatePanelPosition = useCallback(() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+        const margin = 12;
+        const panelWidth = Math.min(380, Math.max(260, vw - margin * 2));
+        const rect = buttonRef.current?.getBoundingClientRect();
+
+        if (!rect || (rect.width === 0 && rect.height === 0 && rect.left === 0 && rect.top === 0)) {
+            setPanelStyle({
+                width: `${panelWidth}px`,
+                maxWidth: `calc(100vw - ${margin * 2}px)`,
+                maxHeight: `${Math.min(500, vh - margin * 2)}px`,
+                top: margin,
+                left: margin
+            });
+            return;
+        }
+
+        const isLeftHalf = rect.left + rect.width / 2 < vw / 2;
+        const rawLeft = isLeftHalf ? rect.left : rect.right - panelWidth;
+        const clampedLeft = Math.max(margin, Math.min(rawLeft, vw - panelWidth - margin));
+
+        const spaceBelow = vh - rect.bottom - margin - 8;
+        const spaceAbove = rect.top - margin - 8;
+        const openBelow = spaceBelow >= 280 || spaceBelow >= spaceAbove;
+
+        if (openBelow) {
+            setPanelStyle({
+                width: `${panelWidth}px`,
+                maxWidth: `calc(100vw - ${margin * 2}px)`,
+                maxHeight: `${Math.max(200, Math.min(500, spaceBelow))}px`,
+                top: Math.max(margin, rect.bottom + 8),
+                left: clampedLeft
+            });
+        } else {
+            setPanelStyle({
+                width: `${panelWidth}px`,
+                maxWidth: `calc(100vw - ${margin * 2}px)`,
+                maxHeight: `${Math.max(200, Math.min(500, spaceAbove))}px`,
+                bottom: Math.max(margin, vh - rect.top + 8),
+                left: clampedLeft
+            });
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!isOpen) return undefined;
+        updatePanelPosition();
+        window.addEventListener('resize', updatePanelPosition);
+        window.addEventListener('scroll', updatePanelPosition, true);
+        return () => {
+            window.removeEventListener('resize', updatePanelPosition);
+            window.removeEventListener('scroll', updatePanelPosition, true);
+        };
+    }, [isOpen, updatePanelPosition]);
 
     useEffect(() => {
         fetchNotifications();
@@ -106,7 +169,8 @@ export default function NotificationBell() {
 
     return (
         <div ref={dropdownRef} style={{ position: 'relative' }}>
-            <button 
+            <button
+                ref={buttonRef}
                 onClick={() => setIsOpen(!isOpen)} 
                 style={{
                     background: 'transparent', 
@@ -147,28 +211,41 @@ export default function NotificationBell() {
 
             {isOpen && (
                 <div style={{
-                    position: 'absolute', top: '100%', right: 0, marginTop: '8px',
-                    width: '360px', maxWidth: 'calc(100vw - 32px)',
-                    maxHeight: '500px', display: 'flex', flexDirection: 'column',
-                    background: colors.bgCard, border: `1px solid ${colors.border}`,
-                    borderRadius: '12px', boxShadow: '0 12px 32px rgba(0,0,0,0.3)',
-                    zIndex: 200, overflow: 'hidden'
+                    position: 'fixed',
+                    ...panelStyle,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    background: colors.bgCard,
+                    border: `1px solid ${colors.border}`,
+                    borderRadius: '12px',
+                    boxShadow: '0 12px 32px rgba(0,0,0,0.3)',
+                    zIndex: 1200,
+                    overflow: 'hidden',
+                    boxSizing: 'border-box',
+                    direction: 'ltr',
+                    textAlign: 'left'
                 }}>
                     {/* Header Top: Title & Bulk Actions */}
                     <div style={{
-                        padding: '12px 14px', borderBottom: `1px solid ${colors.border}`,
-                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                        background: colors.bg
+                        padding: '12px 14px',
+                        borderBottom: `1px solid ${colors.border}`,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        background: colors.bg,
+                        flexShrink: 0
                     }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={{ fontWeight: '800', fontSize: '14px', color: colors.text }}>Notifications</span>
                             {unreadCount > 0 && (
-                                <span style={{ background: '#ef4444', color: '#fff', fontSize: '10px', fontWeight: 800, borderRadius: 99, padding: '1px 6px' }}>
+                                <span style={{ background: '#ef4444', color: '#fff', fontSize: '10px', fontWeight: 800, borderRadius: 99, padding: '1px 6px', flexShrink: 0 }}>
                                     {unreadCount}
                                 </span>
                             )}
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
                             {unreadCount > 0 && (
                                 <button
                                     onClick={handleMarkAllRead}
@@ -176,7 +253,8 @@ export default function NotificationBell() {
                                     style={{
                                         background: 'transparent', border: 'none', color: colors.primary,
                                         fontSize: '11px', fontWeight: '700', cursor: 'pointer',
-                                        display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 4px'
+                                        display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 4px',
+                                        whiteSpace: 'nowrap'
                                     }}
                                 >
                                     <CheckCircle2 size={12} /> Read all
@@ -189,7 +267,8 @@ export default function NotificationBell() {
                                     style={{
                                         background: 'transparent', border: 'none', color: '#ef4444',
                                         fontSize: '11px', fontWeight: '700', cursor: 'pointer',
-                                        display: 'inline-flex', alignItems: 'center', gap: 3, padding: '2px 4px'
+                                        display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 4px',
+                                        whiteSpace: 'nowrap'
                                     }}
                                 >
                                     <Trash2 size={12} /> Delete all
@@ -200,11 +279,18 @@ export default function NotificationBell() {
 
                     {/* Filter and Clear Read Bar */}
                     <div style={{
-                        padding: '8px 12px', borderBottom: `1px solid ${colors.border}`,
-                        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                        background: colors.bgInput || colors.bgCard, fontSize: '11px'
+                        padding: '8px 14px',
+                        borderBottom: `1px solid ${colors.border}`,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '8px',
+                        background: colors.bgInput || colors.bgCard,
+                        fontSize: '11px',
+                        flexShrink: 0
                     }}>
-                        <div style={{ display: 'flex', gap: 4 }}>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             <button
                                 onClick={() => setFilter('all')}
                                 style={{
@@ -212,10 +298,11 @@ export default function NotificationBell() {
                                     color: filter === 'all' ? '#fff' : colors.textMuted,
                                     border: 'none',
                                     borderRadius: '6px',
-                                    padding: '3px 8px',
+                                    padding: '4px 8px',
                                     fontSize: '11px',
                                     fontWeight: 700,
-                                    cursor: 'pointer'
+                                    cursor: 'pointer',
+                                    whiteSpace: 'nowrap'
                                 }}
                             >
                                 All ({notifications.length})
@@ -227,10 +314,11 @@ export default function NotificationBell() {
                                     color: filter === 'unread' ? '#fff' : colors.textMuted,
                                     border: 'none',
                                     borderRadius: '6px',
-                                    padding: '3px 8px',
+                                    padding: '4px 8px',
                                     fontSize: '11px',
                                     fontWeight: 700,
-                                    cursor: 'pointer'
+                                    cursor: 'pointer',
+                                    whiteSpace: 'nowrap'
                                 }}
                             >
                                 Unread ({unreadList.length})
@@ -244,7 +332,8 @@ export default function NotificationBell() {
                                 style={{
                                     background: 'transparent', border: 'none', color: colors.textMuted,
                                     fontSize: '11px', fontWeight: 600, cursor: 'pointer',
-                                    display: 'inline-flex', alignItems: 'center', gap: 3
+                                    display: 'inline-flex', alignItems: 'center', gap: 4,
+                                    whiteSpace: 'nowrap'
                                 }}
                             >
                                 <CheckCheck size={12} /> Clear read
@@ -253,7 +342,7 @@ export default function NotificationBell() {
                     </div>
 
                     {/* Scrollable Notifications List */}
-                    <div style={{ maxHeight: '380px', overflowY: 'auto' }}>
+                    <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overflowX: 'hidden', WebkitOverflowScrolling: 'touch' }}>
                         {displayedNotifications.length === 0 ? (
                             <div style={{ padding: '36px 16px', textAlign: 'center', color: colors.textMuted, fontSize: '13px' }}>
                                 {filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}
@@ -266,24 +355,47 @@ export default function NotificationBell() {
                                         key={n._id}
                                         onClick={() => handleMarkRead(n._id)}
                                         style={{
-                                            padding: '10px 14px', cursor: 'pointer',
+                                            padding: '12px 14px',
+                                            cursor: 'pointer',
                                             borderBottom: `1px solid ${colors.border}`,
                                             background: isUnread ? 'rgba(34,197,94,0.08)' : 'transparent',
                                             transition: 'background 0.15s',
-                                            display: 'flex', gap: '10px', alignItems: 'flex-start'
+                                            display: 'flex',
+                                            gap: '10px',
+                                            alignItems: 'flex-start',
+                                            width: '100%',
+                                            boxSizing: 'border-box'
                                         }}
                                     >
                                         <span style={{ fontSize: '18px', flexShrink: 0, marginTop: 1 }}>{typeIcons[n.type] || '◈'}</span>
                                         <div style={{ flex: 1, minWidth: 0 }}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 6 }}>
-                                                <div style={{ fontWeight: isUnread ? '800' : '600', fontSize: '13px', color: colors.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px 8px' }}>
+                                                <div style={{
+                                                    fontWeight: isUnread ? '800' : '600',
+                                                    fontSize: '13px',
+                                                    color: colors.text,
+                                                    lineHeight: 1.35,
+                                                    flex: '1 1 160px',
+                                                    minWidth: 0,
+                                                    whiteSpace: 'normal',
+                                                    wordBreak: 'break-word',
+                                                    overflowWrap: 'anywhere'
+                                                }}>
                                                     {n.title}
                                                 </div>
-                                                <div style={{ fontSize: '10px', color: colors.textMuted, flexShrink: 0 }}>
+                                                <div style={{ fontSize: '11px', color: colors.textMuted, flexShrink: 0, whiteSpace: 'nowrap', lineHeight: 1.35 }}>
                                                     {n.createdAt ? new Date(n.createdAt).toLocaleDateString() : ''}
                                                 </div>
                                             </div>
-                                            <div style={{ fontSize: '12px', color: colors.textMuted, lineHeight: 1.4, marginTop: '2px', wordBreak: 'break-word' }}>
+                                            <div style={{
+                                                fontSize: '12px',
+                                                color: colors.textMuted,
+                                                lineHeight: 1.45,
+                                                marginTop: '4px',
+                                                whiteSpace: 'normal',
+                                                wordBreak: 'break-word',
+                                                overflowWrap: 'anywhere'
+                                            }}>
                                                 {n.message || n.body}
                                             </div>
                                         </div>
