@@ -51,9 +51,9 @@ export default function AboutPage() {
         mobileStack: { display: 'grid', gap: '32px' }
     };
 
-    const headline = aboutContent?.headline || 'Digital Innovation and System Development Center';
-    const bodyText = aboutContent?.body;
-    const mission = aboutContent?.mission;
+    const headline = aboutContent?.headline?.trim() || 'Digital Innovation and System Development Center';
+    const bodyText = aboutContent?.body?.trim();
+    const mission = aboutContent?.mission?.trim();
 
     return (
         <div style={{ ...s.page, background: colors.bg, color: colors.text }}>

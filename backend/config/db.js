@@ -1,20 +1,53 @@
 const mongoose = require('mongoose');
 
 /**
+ * Determine whether a write error actually indicates a read-only or unauthorized
+ * endpoint (e.g. Atlas SQL / Data Federation) rather than a transient timeout
+ * or replica-set hiccup.
+ */
+function isReadOnlyWriteError(err) {
+    if (!err) return false;
+    const msg = String(err.message || '').toLowerCase();
+    const codeName = String(err.codeName || '').toLowerCase();
+    return (
+        msg.includes('read-only') ||
+        msg.includes('read only') ||
+        msg.includes('atlas sql') ||
+        msg.includes('data federation') ||
+        msg.includes('not authorized') ||
+        codeName === 'unauthorized' ||
+        codeName === 'commandnotfound'
+    );
+}
+
+/**
  * Test whether the current mongoose connection supports write operations.
  * The Atlas SQL endpoint (query.mongodb.net) is read-only and rejects all writes.
- * We ping with a lightweight insertOne + deleteOne to confirm write access.
+ * Retries transient network/primary errors briefly before failing so a temporary
+ * Atlas cold-start hiccup does not falsely trigger a read-only fallback.
  */
-async function canWrite() {
-    try {
-        const db = mongoose.connection.db;
-        const col = db.collection('__write_test__');
-        const result = await col.insertOne({ _writeTest: true, ts: new Date() });
-        await col.deleteOne({ _id: result.insertedId });
-        return true;
-    } catch {
-        return false;
+async function canWrite(retries = 2) {
+    const db = mongoose.connection.db;
+    const col = db.collection('__write_test__');
+
+    for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+            const result = await col.insertOne({ _writeTest: true, ts: new Date() });
+            await col.deleteOne({ _id: result.insertedId });
+            return { writable: true };
+        } catch (err) {
+            if (isReadOnlyWriteError(err)) {
+                return { writable: false, readOnly: true, error: err };
+            }
+            if (attempt < retries) {
+                console.warn(`⚠️  MongoDB write check attempt ${attempt + 1} failed (${err.message}); retrying...`);
+                await new Promise(resolve => setTimeout(resolve, 1500));
+                continue;
+            }
+            return { writable: false, readOnly: false, error: err };
+        }
     }
+    return { writable: false, readOnly: false };
 }
 
 let dbRetryTimer = null;
@@ -43,23 +76,28 @@ const connectDB = async () => {
             useUnifiedTopology: true,
             retryWrites: true,
             w: 'majority',
-            serverSelectionTimeoutMS: 10000,
-            socketTimeoutMS: 10000,
+            serverSelectionTimeoutMS: 20000,
+            socketTimeoutMS: 25000,
             family: 4
         });
         console.log(`MongoDB Connected: ${conn.connection.host}`);
 
         // Check if this endpoint actually supports writes
-        const writable = await canWrite();
-        if (!writable) {
-            console.error('❌ Connected MongoDB endpoint is read-only (Atlas SQL / Data Federation).');
-            console.error('   Writes are not supported on this endpoint.');
-            if (process.env.USE_IN_MEMORY_DB === 'true') {
-                console.warn('🔄 Falling back to In-Memory MongoDB because configured DB is read-only.');
-                await mongoose.disconnect();
-                throw new Error('READ_ONLY_ENDPOINT');
+        const writeCheck = await canWrite();
+        if (!writeCheck.writable) {
+            const reason = writeCheck.error?.message || 'Unknown write error';
+            if (writeCheck.readOnly) {
+                console.error(`❌ Connected MongoDB endpoint is read-only (Atlas SQL / Data Federation): ${reason}`);
+                console.error('   Writes are not supported on this endpoint.');
+            } else {
+                console.error(`❌ MongoDB write verification failed: ${reason}`);
             }
-            console.error('❌ This database cannot persist registered users — running in degraded mode.');
+            if (process.env.USE_IN_MEMORY_DB === 'true') {
+                console.warn('🔄 Falling back to In-Memory MongoDB because configured DB is not writable.');
+                await mongoose.disconnect();
+                throw new Error(writeCheck.readOnly ? 'READ_ONLY_ENDPOINT' : reason);
+            }
+            console.error('❌ This database cannot persist data right now — running in degraded mode.');
             await mongoose.disconnect();
             scheduleDbRetry();
             return;

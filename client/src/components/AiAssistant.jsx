@@ -9,6 +9,7 @@ import MarkdownRenderer from './MarkdownRenderer';
 export default function AiAssistant({ context = {}, initialPrompt = { prompt: '', id: null } }) {
     const { colors } = useTheme();
     const [isOpen, setIsOpen] = useState(false);
+    const [isMinimized, setIsMinimized] = useState(false);
     const [messages, setMessages] = useState([
         {
             sender: 'ai',
@@ -28,7 +29,6 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     const [pdfUrl, setPdfUrl] = useState('');
     const [uploadingFile, setUploadingFile] = useState(false);
     const [voiceListening, setVoiceListening] = useState(false);
-    const [selectedRating, setSelectedRating] = useState(null);
     const [editingMessageIndex, setEditingMessageIndex] = useState(null);
     // Assessment restriction: when an AI-Tutor-disabled quiz/assignment is
     // open, the tutor is completely hidden and every entry point is blocked.
@@ -263,6 +263,7 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     useEffect(() => {
         if (initialPrompt?.prompt && !blockedRef.current) {
             setIsOpen(true);
+            setIsMinimized(false);
             setTimeout(() => {
                 handleSend(null, initialPrompt.prompt);
             }, 200);
@@ -276,6 +277,7 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     const handleQuickPrompt = (prompt) => {
         if (blockedRef.current) { setError(blockedRef.current); return; }
         if (!isOpen) setIsOpen(true);
+        if (isMinimized) setIsMinimized(false);
         const entry = quickPrompts.find(q => q.label === prompt);
         const richPrompt = entry?.prompt || prompt;
         setInput(prompt);
@@ -488,16 +490,17 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     const s = {
         container: {
             position: 'fixed',
-            bottom: '28px',
-            right: '28px',
+            bottom: '16px',
+            right: '16px',
             zIndex: 9999,
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'flex-end'
+            alignItems: 'flex-end',
+            maxWidth: 'calc(100vw - 32px)'
         },
         toggleBtn: {
-            width: '62px',
-            height: '62px',
+            width: '58px',
+            height: '58px',
             borderRadius: '50%',
             background: `linear-gradient(135deg, ${colors.primary}, ${colors.accent})`,
             color: '#fff',
@@ -507,35 +510,42 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: '30px',
+            fontSize: '28px',
             transition: 'transform 0.2s',
             zIndex: 10
         },
         chatBox: {
-            width: '520px',
-            minHeight: '680px',
-            height: 'min(95vh, 820px)',
+            width: isMinimized ? 'min(360px, calc(100vw - 32px))' : 'clamp(310px, 30vw, 430px)',
+            maxWidth: 'calc(100vw - 32px)',
+            height: isMinimized ? 'auto' : 'min(calc(100dvh - 32px), 780px)',
+            maxHeight: 'calc(100dvh - 32px)',
             background: colors.bgCard,
             border: `1px solid ${colors.border}`,
-            borderRadius: '22px',
+            borderRadius: '20px',
             boxShadow: '0 22px 55px rgba(0,0,0,0.22)',
-            marginBottom: '16px',
             display: isOpen ? 'flex' : 'none',
             flexDirection: 'column',
             overflow: 'hidden',
             transformOrigin: 'bottom right',
             animation: 'scaleIn 0.2s ease',
             fontFamily: "'Inter', sans-serif",
-            maxHeight: '95vh'
+            boxSizing: 'border-box'
         },
         header: {
             background: `linear-gradient(135deg, ${colors.primary}, ${colors.accent})`,
             color: '#fff',
-            padding: '18px 20px',
+            padding: isMinimized ? '12px 16px' : '14px 16px',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'flex-start',
-            gap: '12px'
+            gap: '10px',
+            flexShrink: 0
+        },
+        headerActions: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexShrink: 0
         },
         title: {
             margin: 0,
@@ -562,59 +572,78 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
             color: '#fff',
             cursor: 'pointer',
             fontSize: '18px',
-            borderRadius: '14px',
-            width: '34px',
-            height: '34px',
-            lineHeight: '1'
+            borderRadius: '12px',
+            width: '32px',
+            height: '32px',
+            lineHeight: '1',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0
+        },
+        scrollBody: {
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            WebkitOverflowScrolling: 'touch',
+            overscrollBehavior: 'contain'
         },
         promptCollapsible: {
             display: 'flex',
             gap: '10px',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 18px 8px',
-            borderBottom: `1px solid ${colors.border}`
+            padding: '12px 16px 8px',
+            borderBottom: `1px solid ${colors.border}`,
+            flexShrink: 0
         },
         promptToggle: {
             border: 'none',
             background: 'transparent',
             color: colors.text,
             cursor: 'pointer',
-            fontSize: '12px'
+            fontSize: '12px',
+            flexShrink: 0
         },
         promptBar: {
             display: 'grid',
             gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-            gap: '10px',
-            padding: '0 18px 16px',
-            background: colors.bgCard
+            gap: '8px',
+            padding: '10px 16px 14px',
+            background: colors.bgCard,
+            flexShrink: 0
         },
         promptChip: {
             background: colors.bgInput,
             border: `1px solid ${colors.border}`,
             borderRadius: '14px',
-            padding: '10px 14px',
+            padding: '9px 12px',
             color: colors.text,
             fontSize: '12px',
             fontWeight: 700,
             cursor: 'pointer',
             transition: 'transform 0.2s, background 0.2s',
-            textAlign: 'left'
+            textAlign: 'left',
+            wordBreak: 'break-word'
         },
         actionBar: {
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-            gap: '10px',
-            padding: '14px 18px',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(105px, 1fr))',
+            gap: '8px',
+            padding: '10px 16px',
             background: colors.bgCard,
-            borderBottom: `1px solid ${colors.border}`
+            borderBottom: `1px solid ${colors.border}`,
+            flexShrink: 0
         },
         actionButton: {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             gap: '8px',
-            padding: '10px 12px',
+            padding: '9px 10px',
             borderRadius: '14px',
             border: `1px solid ${colors.border}`,
             background: colors.bgInput,
@@ -623,14 +652,13 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
             cursor: 'pointer'
         },
         msgArea: {
-            flex: 1,
-            padding: '18px 18px 28px',
-            overflowY: 'auto',
+            flex: '1 0 auto',
+            padding: '14px 16px 20px',
             display: 'flex',
             flexDirection: 'column',
             gap: '14px',
             background: colors.bg,
-            minHeight: '320px'
+            minHeight: '160px'
         },
         editBtn: {
             marginTop: '6px',
@@ -660,8 +688,8 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
             flexShrink: 0
         }),
         msgBubble: (isUser) => ({
-            maxWidth: isUser ? '78%' : '88%',
-            padding: '14px 16px',
+            maxWidth: '100%',
+            padding: '12px 15px',
             borderRadius: isUser ? '18px 18px 4px 18px' : '18px 18px 18px 4px',
             background: isUser ? colors.primary : colors.bgInput,
             color: isUser ? '#fff' : colors.text,
@@ -694,10 +722,10 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
             fontWeight: 700
         },
         helperBar: {
-            padding: '14px 18px 10px',
+            padding: '12px 16px',
             borderTop: `1px solid ${colors.border}`,
             background: colors.bgCard,
-            overflow: 'hidden'
+            flexShrink: 0
         },
         helperText: {
             fontSize: '12px',
@@ -784,48 +812,50 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
         inputForm: {
             display: 'flex',
             flexDirection: 'column',
-            gap: '10px',
-            padding: '14px 16px 18px',
+            gap: '8px',
+            padding: '12px 14px 14px',
             background: colors.bgCard,
             borderTop: `1px solid ${colors.border}`,
-            position: 'sticky',
-            bottom: 0,
-            zIndex: 5
+            flexShrink: 0
         },
         textarea: {
             width: '100%',
-            minHeight: '120px',
+            minHeight: '56px',
+            maxHeight: '140px',
             resize: 'vertical',
-            borderRadius: '18px',
+            overflowY: 'auto',
+            borderRadius: '14px',
             border: `1px solid ${colors.border}`,
             background: colors.bgInput,
             color: colors.text,
-            padding: '14px 16px',
+            padding: '10px 12px',
             fontSize: '14px',
             outline: 'none',
-            lineHeight: 1.6
+            lineHeight: 1.5,
+            boxSizing: 'border-box'
         },
         inputHint: {
-            fontSize: '12px',
+            fontSize: '11px',
             color: colors.textMuted,
-            marginBottom: '8px',
-            padding: '0 4px'
+            padding: '0 2px',
+            lineHeight: 1.35
         },
         inputRow: {
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
+            justifyContent: 'flex-end',
             gap: '10px'
         },
         sendBtn: {
             background: colors.primary,
             border: 'none',
             color: '#fff',
-            borderRadius: '16px',
+            borderRadius: '14px',
             padding: '0 18px',
             cursor: 'pointer',
             fontSize: '14px',
-            minHeight: '44px'
+            minHeight: '40px',
+            fontWeight: 700
         },
         typingIndicator: {
             fontSize: '12px',
@@ -847,7 +877,7 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     // button, no panel, no shortcuts. Only a clear notice is displayed.
     if (blockedReason) {
         return (
-            <div style={{ position: 'fixed', bottom: '20px', right: '20px', zIndex: 9998, maxWidth: '320px' }}>
+            <div style={{ position: 'fixed', bottom: '20px', right: '20px', zIndex: 9998, maxWidth: 'min(320px, calc(100vw - 40px))' }}>
                 <div role="alert" aria-live="polite" style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -869,196 +899,244 @@ export default function AiAssistant({ context = {}, initialPrompt = { prompt: ''
     }
 
     return (
-        <div style={s.container}>
+        <div className="emare-ai-container" style={s.container}>
             <style>
                 {`
                 @keyframes scaleIn {
                     from { opacity: 0; transform: scale(0.94); }
                     to { opacity: 1; transform: scale(1); }
                 }
-                button:hover { transform: scale(1.02); }
+                .emare-ai-container button:hover { transform: scale(1.02); }
+                @media (max-width: 1199px) {
+                    .emare-ai-chatbox:not(.is-minimized) {
+                        width: clamp(300px, 44vw, 420px) !important;
+                    }
+                }
+                @media (max-width: 900px) {
+                    .emare-ai-chatbox:not(.is-minimized) {
+                        width: min(400px, calc(100vw - 24px)) !important;
+                    }
+                }
+                @media (max-width: 640px) {
+                    .emare-ai-container {
+                        left: 8px !important;
+                        right: 8px !important;
+                        bottom: 8px !important;
+                        align-items: flex-end !important;
+                        max-width: calc(100vw - 16px) !important;
+                    }
+                    .emare-ai-chatbox:not(.is-minimized) {
+                        width: calc(100vw - 16px) !important;
+                        max-width: none !important;
+                        height: calc(100dvh - 16px) !important;
+                        max-height: calc(100dvh - 16px) !important;
+                        border-radius: 16px !important;
+                    }
+                    .emare-ai-chatbox.is-minimized {
+                        width: min(320px, calc(100vw - 16px)) !important;
+                        max-width: calc(100vw - 16px) !important;
+                    }
+                    .emare-ai-prompt-bar {
+                        grid-template-columns: 1fr !important;
+                    }
+                }
+                @media (max-height: 520px) {
+                    .emare-ai-chatbox:not(.is-minimized) {
+                        height: calc(100dvh - 16px) !important;
+                        max-height: calc(100dvh - 16px) !important;
+                    }
+                    .emare-ai-header {
+                        padding: 10px 14px !important;
+                    }
+                    .emare-ai-input-form {
+                        padding: 8px 12px 10px !important;
+                        gap: 6px !important;
+                    }
+                    .emare-ai-textarea {
+                        min-height: 44px !important;
+                        max-height: 88px !important;
+                        padding: 8px 10px !important;
+                    }
+                }
                 `}
             </style>
 
-            <div id="ai-assistant-root" style={s.chatBox}>
-                <div style={s.header}>
-                    <div>
+            <div id="ai-assistant-root" className={`emare-ai-chatbox${isMinimized ? ' is-minimized' : ''}`} style={s.chatBox}>
+                <div className="emare-ai-header" style={s.header}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                         <h3 style={s.title}><span>⊡</span> Emare AI Tutor</h3>
-                        <div style={s.subtitle}>Smart AI guidance for lessons, assignments, quizzes, and projects.</div>
-                        <div style={s.headerMeta}>{assistantCourseLabel} • {Math.max(messages.length - 1, 0)} conversation{messages.length - 1 === 1 ? '' : 's'}</div>
-                        {(attachedFile || pdfText) && (
-                            <div style={{ marginTop: '10px', fontSize: '12px', color: colors.primary, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <span style={{ fontWeight: 700 }}>Priority context:</span>
-                                <span>{attachedFile ? 'Attached PDF content' : 'Course content'}</span>
+                    </div>
+                    <div style={s.headerActions}>
+                        <button
+                            type="button"
+                            onClick={() => setIsMinimized((prev) => !prev)}
+                            style={s.closeBtn}
+                            aria-label={isMinimized ? 'Restore AI assistant' : 'Minimize AI assistant'}
+                            title={isMinimized ? 'Restore' : 'Minimize'}
+                        >
+                            {isMinimized ? '□' : '−'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => { setIsOpen(false); setIsMinimized(false); }}
+                            style={s.closeBtn}
+                            aria-label="Close AI assistant"
+                            title="Close"
+                        >
+                            ×
+                        </button>
+                    </div>
+                </div>
+
+                {!isMinimized && (
+                    <>
+                        <div className="emare-ai-scroll-body" style={s.scrollBody}>
+                            <div style={s.promptCollapsible}>
+                                <span style={{ fontSize: '12px', fontWeight: 600, color: colors.textMuted }}>Quick prompts</span>
+                                <button type="button" style={s.promptToggle} onClick={() => setShowQuickPrompts((prev) => !prev)}>
+                                    {showQuickPrompts ? 'Hide' : 'Show'} prompts
+                                </button>
                             </div>
-                        )}
-                    </div>
-                    <button onClick={() => setIsOpen(false)} style={s.closeBtn} aria-label="Close AI assistant">×</button>
-                </div>
 
-                <div style={s.promptCollapsible}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        <span style={{ fontSize: '12px', color: colors.textMuted }}>Quick prompts</span>
-                        <span style={{ fontSize: '11px', color: colors.textMuted }}>Tap a prompt to start with a helpful question.</span>
-                    </div>
-                    <button type="button" style={s.promptToggle} onClick={() => setShowQuickPrompts((prev) => !prev)}>
-                        {showQuickPrompts ? 'Hide' : 'Show'} prompts
-                    </button>
-                </div>
+                            {showQuickPrompts && (
+                                <div className="emare-ai-prompt-bar" style={s.promptBar}>
+                                    {quickPrompts.slice(0, 6).map((prompt) => (
+                                        <button key={prompt.label} type="button" style={s.promptChip} onClick={() => handleQuickPrompt(prompt.label)}>
+                                            <strong>{prompt.tag}</strong> · {prompt.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
 
-                {showQuickPrompts && (
-                    <div style={s.promptBar}>
-                        {quickPrompts.slice(0, 6).map((prompt) => (
-                            <button key={prompt.label} type="button" style={s.promptChip} onClick={() => handleQuickPrompt(prompt.label)}>
-                                <strong>{prompt.tag}</strong> · {prompt.label}
-                            </button>
-                        ))}
-                    </div>
+                            <div className="emare-ai-action-bar" style={s.actionBar}>
+                                <button type="button" style={s.actionButton} onClick={handleAttachClick} disabled={uploadingFile}>
+                                    {uploadingFile ? 'Uploading PDF...' : '◈ Attach PDF'}
+                                </button>
+                                <button type="button" style={s.actionButton} onClick={handleVoiceToggle}>{voiceListening ? '◈ Stop' : '◈ Voice input'}</button>
+                                <button type="button" style={s.actionButton} onClick={handleCopyResponse}>▤ Copy response</button>
+                            </div>
+
+                            <div style={s.msgArea}>
+                                {messages.map((m, i) => {
+                                    const isUser = m.sender === 'user';
+                                    return (
+                                        <div key={i} style={s.msgRow(isUser)}>
+                                            {!isUser && <div style={s.avatar(false)}>AI</div>}
+                                            <div style={{ minWidth: 0, maxWidth: isUser ? '82%' : '88%' }}>
+                                                <div style={s.msgBubble(isUser)}>
+                                                    {isUser ? m.text : <MarkdownRenderer content={m.text} isDark={colors.isDark} />}
+                                                </div>
+                                                {!isUser && (attachedFile || pdfText) && (
+                                                    <div style={s.pdfBadge}>PDF Verified</div>
+                                                )}
+                                                {isUser && (
+                                                    <button type="button" style={s.editBtn} onClick={() => handleEditMessage(i)}>Edit</button>
+                                                )}
+                                                <div style={s.msgMeta}>
+                                                    <span>{isUser ? 'You' : 'Emare AI'}</span>
+                                                    <span>{m.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                                                </div>
+                                            </div>
+                                            {isUser && <div style={s.avatar(true)}>◉</div>}
+                                        </div>
+                                    );
+                                })}
+                                {isTyping && <div style={s.typingIndicator}>AI is typing...</div>}
+                                <div ref={messagesEndRef} />
+                            </div>
+
+                            {(error || attachedFile) && (
+                                <div style={s.helperBar}>
+                                    {error && (
+                                        <div style={s.helperText}>{error}</div>
+                                    )}
+                                    {attachedFile && (
+                                        <div style={{ ...s.pdfPreviewCard, marginTop: error ? '10px' : 0 }}>
+                                            <div style={s.pdfPreviewHeader}>
+                                                <strong>Attached PDF:</strong>
+                                                <button type="button" style={s.clearAttachmentBtn} onClick={handleClearAttachment}>Remove</button>
+                                            </div>
+                                            <div style={s.pdfPreviewBody}>
+                                                <div><strong>{attachedFile.name}</strong></div>
+                                                <div style={s.pdfPreviewMeta}>{attachedFile.type} • {(attachedFile.size / 1024).toFixed(1)} KB</div>
+                                                <div style={s.pdfPreviewActions}>
+                                                    <button type="button" style={s.pdfActionBtn} onClick={handleAskPdfQuestion}>Ask PDF question</button>
+                                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
+                                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
+                                                        setIsTyping(true);
+                                                        try {
+                                                            const content = pdfText || '';
+                                                            const res = await aiService.summarize({ text: content, courseContext: context });
+                                                            const summary = res.data?.data?.answer || res.data?.data || res.data?.answer || res.data;
+                                                            addMessage({ sender: 'ai', text: `Summary:\n\n${summary}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+                                                            setLastResponse(summary);
+                                                        } catch (err) {
+                                                            console.warn('Summarize failed', err);
+                                                            setError('Failed to summarize PDF.');
+                                                        } finally { setIsTyping(false); }
+                                                    }}>Generate Summary</button>
+                                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
+                                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
+                                                        setIsTyping(true);
+                                                        try {
+                                                            const content = pdfText || '';
+                                                            const res = await aiService.generateFlashcards({ content });
+                                                            const cards = res.data?.data?.cards || res.data?.data?.cards || res.data?.data || res.data?.cards || res.data;
+                                                            const text = Array.isArray(cards) ? cards.map((c, i) => `${i+1}. Q: ${c.q}\nA: ${c.a}`).join('\n\n') : JSON.stringify(cards, null, 2);
+                                                            addMessage({ sender: 'ai', text: `Flashcards generated:\n\n${text}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+                                                            setLastResponse(text);
+                                                        } catch (err) {
+                                                            console.warn('Flashcards failed', err);
+                                                            setError('Failed to generate flashcards.');
+                                                        } finally { setIsTyping(false); }
+                                                    }}>Generate Flashcards</button>
+                                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
+                                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
+                                                        setIsTyping(true);
+                                                        try {
+                                                            const topicContext = { topic: attachedFile?.name || context.courseName || 'Uploaded content' };
+                                                            const res = await aiService.generateMicroLesson(topicContext);
+                                                            const lesson = res.data?.data?.answer || res.data?.data || res.data?.answer || res.data;
+                                                            addMessage({ sender: 'ai', text: `Microlesson:\n\n${lesson}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+                                                            setLastResponse(lesson);
+                                                        } catch (err) {
+                                                            console.warn('Microlesson failed', err);
+                                                            setError('Failed to generate microlesson.');
+                                                        } finally { setIsTyping(false); }
+                                                    }}>Generate Microlesson</button>
+                                                    {pdfUrl && (
+                                                        <a href={pdfUrl} target="_blank" rel="noreferrer" style={s.pdfActionLink}>Open PDF</a>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        <form onSubmit={handleSend} className="emare-ai-input-form" style={s.inputForm}>
+                            <textarea
+                                rows={2}
+                                placeholder="Ask anything..."
+                                value={input}
+                                onChange={(e) => setInput(e.target.value)}
+                                onKeyDown={handleKeyDown}
+                                onPaste={handlePasteGuard}
+                                className="emare-ai-textarea"
+                                style={s.textarea}
+                            />
+                            <div style={s.inputRow}>
+                                <button type="submit" style={s.sendBtn}>{isTyping ? 'Sending...' : editingMessageIndex !== null ? 'Update' : 'Send'}</button>
+                            </div>
+                        </form>
+                    </>
                 )}
-
-                <div style={s.actionBar}>
-                    <button type="button" style={s.actionButton} onClick={handleAttachClick} disabled={uploadingFile}>
-                        {uploadingFile ? 'Uploading PDF...' : '◈ Attach PDF'}
-                    </button>
-                    <button type="button" style={s.actionButton} onClick={handleVoiceToggle}>{voiceListening ? '◈ Stop' : '◈ Voice input'}</button>
-                    <button type="button" style={s.actionButton} onClick={handleCopyResponse}>▤ Copy response</button>
-                </div>
-
-                <div style={s.msgArea}>
-                    {messages.map((m, i) => {
-                        const isUser = m.sender === 'user';
-                        return (
-                            <div key={i} style={s.msgRow(isUser)}>
-                                {!isUser && <div style={s.avatar(false)}>AI</div>}
-                                <div>
-                                    <div style={s.msgBubble(isUser)}>
-                                        {isUser ? m.text : <MarkdownRenderer content={m.text} isDark={colors.isDark} />}
-                                    </div>
-                                    {!isUser && (attachedFile || pdfText) && (
-                                        <div style={s.pdfBadge}>PDF Verified</div>
-                                    )}
-                                    {isUser && (
-                                        <button type="button" style={s.editBtn} onClick={() => handleEditMessage(i)}>Edit</button>
-                                    )}
-                                    <div style={s.msgMeta}>
-                                        <span>{isUser ? 'You' : 'Emare AI'}</span>
-                                        <span>{m.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                                    </div>
-                                </div>
-                                {isUser && <div style={s.avatar(true)}>◉</div>}
-                            </div>
-                        );
-                    })}
-                    {isTyping && <div style={s.typingIndicator}>AI is typing...</div>}
-                    <div ref={messagesEndRef} />
-                </div>
-
-                <div style={s.helperBar}>
-                    <div style={s.subActions}>
-                        <span style={s.badge}>Context: {assistantCourseLabel}</span>
-                        <div style={s.ratingRow}>
-                            <span style={{ fontSize: '12px', color: colors.textMuted }}>Rate answer:</span>
-                            {[1, 2, 3, 4, 5].map((value) => (
-                                <span key={value} style={s.ratingStar(selectedRating >= value)} onClick={() => setSelectedRating(value)}>
-                                    
-                                </span>
-                            ))}
-                        </div>
-                    </div>
-                    <div style={s.helperText}>
-                        {error || (lastResponse ? 'Use the actions or type any statement or question to begin.' : 'Ask the AI anything about your course, or describe what you need help with.')}
-                        <div style={{ marginTop: '8px', color: colors.textMuted, fontSize: '11px' }}>
-                            Tip: You can type statements, course topics, or questions. Attach a PDF or paste notes to make responses more accurate.
-                        </div>
-                        {attachedFile && (
-                            <div style={{ marginTop: '8px', color: colors.primary, fontSize: '11px' }}>
-                                Attached PDF is being used as priority context for answers.
-                            </div>
-                        )}
-                    </div>
-                    {attachedFile && (
-                        <div style={s.pdfPreviewCard}>
-                            <div style={s.pdfPreviewHeader}>
-                                <strong>Attached PDF:</strong>
-                                <button type="button" style={s.clearAttachmentBtn} onClick={handleClearAttachment}>Remove</button>
-                            </div>
-                            <div style={s.pdfPreviewBody}>
-                                <div><strong>{attachedFile.name}</strong></div>
-                                <div style={s.pdfPreviewMeta}>{attachedFile.type} • {(attachedFile.size / 1024).toFixed(1)} KB</div>
-                                <div style={s.pdfPreviewActions}>
-                                    <button type="button" style={s.pdfActionBtn} onClick={handleAskPdfQuestion}>Ask PDF question</button>
-                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
-                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
-                                        setIsTyping(true);
-                                        try {
-                                            const content = pdfText || '';
-                                            const res = await aiService.summarize({ text: content, courseContext: context });
-                                            const summary = res.data?.data?.answer || res.data?.data || res.data?.answer || res.data;
-                                            addMessage({ sender: 'ai', text: `Summary:\n\n${summary}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-                                            setLastResponse(summary);
-                                        } catch (err) {
-                                            console.warn('Summarize failed', err);
-                                            setError('Failed to summarize PDF.');
-                                        } finally { setIsTyping(false); }
-                                    }}>Generate Summary</button>
-                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
-                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
-                                        setIsTyping(true);
-                                        try {
-                                            const content = pdfText || '';
-                                            const res = await aiService.generateFlashcards({ content });
-                                            const cards = res.data?.data?.cards || res.data?.data?.cards || res.data?.data || res.data?.cards || res.data;
-                                            const text = Array.isArray(cards) ? cards.map((c, i) => `${i+1}. Q: ${c.q}\nA: ${c.a}`).join('\n\n') : JSON.stringify(cards, null, 2);
-                                            addMessage({ sender: 'ai', text: `Flashcards generated:\n\n${text}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-                                            setLastResponse(text);
-                                        } catch (err) {
-                                            console.warn('Flashcards failed', err);
-                                            setError('Failed to generate flashcards.');
-                                        } finally { setIsTyping(false); }
-                                    }}>Generate Flashcards</button>
-                                    <button type="button" style={s.pdfActionBtn} onClick={async () => {
-                                        if (!attachedFile && !pdfText) return setError('Attach a PDF first.');
-                                        setIsTyping(true);
-                                        try {
-                                            const topicContext = { topic: attachedFile?.name || context.courseName || 'Uploaded content' };
-                                            const res = await aiService.generateMicroLesson(topicContext);
-                                            const lesson = res.data?.data?.answer || res.data?.data || res.data?.answer || res.data;
-                                            addMessage({ sender: 'ai', text: `Microlesson:\n\n${lesson}`, timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
-                                            setLastResponse(lesson);
-                                        } catch (err) {
-                                            console.warn('Microlesson failed', err);
-                                            setError('Failed to generate microlesson.');
-                                        } finally { setIsTyping(false); }
-                                    }}>Generate Microlesson</button>
-                                    {pdfUrl && (
-                                        <a href={pdfUrl} target="_blank" rel="noreferrer" style={s.pdfActionLink}>Open PDF</a>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    )}
-                </div>
-
-                <form onSubmit={handleSend} style={s.inputForm}>
-                    <div style={s.inputHint}>Type anything: topic, notes, or simple chat. The AI will respond even without a formal question.</div>
-                    <textarea
-                        rows={4}
-                        placeholder="Type your topic, course note, or question here. You don't need to ask in question form."
-                        value={input}
-                        onChange={(e) => setInput(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                        onPaste={handlePasteGuard}
-                        style={s.textarea}
-                    />
-                    <div style={s.inputRow}>
-                        <button type="submit" style={s.sendBtn}>{isTyping ? 'Sending...' : editingMessageIndex !== null ? 'Update' : 'Send'}</button>
-                    </div>
-                </form>
             </div>
 
             {!isOpen && (
                 <button
-                    onClick={() => setIsOpen(true)}
+                    onClick={() => { setIsOpen(true); setIsMinimized(false); }}
                     style={s.toggleBtn}
                     onMouseOver={(e) => (e.currentTarget.style.transform = 'scale(1.08)')}
                     onMouseOut={(e) => (e.currentTarget.style.transform = 'scale(1)')}

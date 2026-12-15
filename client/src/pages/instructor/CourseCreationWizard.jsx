@@ -784,7 +784,7 @@ function ChapterCard({ chapter, chapterIndex, totalChapters, onUpdate, onRemove,
 
 // ── Main Wizard ───────────────────────────────────────────────────────────────
 
-export default function CourseCreationWizard({ adminMode = false, onComplete = null }) {
+export default function CourseCreationWizard({ adminMode = false, embedded = adminMode, onComplete = null }) {
     const { colors } = useTheme();
     const navigate   = useNavigate();
 
@@ -1550,12 +1550,20 @@ export default function CourseCreationWizard({ adminMode = false, onComplete = n
 
     // ── Render ───────────────────────────────────────────────────────────────
 
+    const ContainerTag = embedded ? 'div' : 'main';
+
     return (
         <>
-            <Sidebar />
-            <main style={{ marginLeft: 'var(--sidebar-width, 260px)', minHeight: '100vh', padding: 28, color: colors.text, background: colors.bg, boxSizing: 'border-box' }}>
+            {!embedded && <Sidebar />}
+            <ContainerTag
+                style={
+                    embedded
+                        ? { width: '100%', color: colors.text, boxSizing: 'border-box' }
+                        : { marginLeft: 'var(--sidebar-width, 260px)', minHeight: '100vh', padding: 28, color: colors.text, background: colors.bg, boxSizing: 'border-box' }
+                }
+            >
                 <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-                <div style={{ maxWidth: 1120, margin: '0 auto' }}>
+                <div style={embedded ? { width: '100%' } : { maxWidth: 1120, margin: '0 auto' }}>
                 <header style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
                     <div>
                         <p style={{ color: colors.primary, fontWeight: 700, marginBottom: 8 }}>{adminMode ? 'Admin Course Builder' : 'Instructor Course Builder'}</p>
@@ -1615,7 +1623,7 @@ export default function CourseCreationWizard({ adminMode = false, onComplete = n
                     </div>
                 </div>
                 </div>
-            </main>
+            </ContainerTag>
         </>
     );
 }

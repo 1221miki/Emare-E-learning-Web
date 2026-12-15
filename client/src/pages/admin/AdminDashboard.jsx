@@ -4571,6 +4571,7 @@ const resetCalendarForm = () => {
             <div style={{ minHeight: '100%' }}>
                 <CourseCreationWizard
                     adminMode={true}
+                    embedded={true}
                     onComplete={handleWizardComplete}
                 />
             </div>
