@@ -7,6 +7,7 @@ import Navbar from '../../components/Navbar';
 import GuestModal from '../../components/GuestModal';
 import LearningContentAccessChecklist from '../../components/dashboard/LearningContentAccessChecklist';
 import CourseLiveSessions from '../../components/course/CourseLiveSessions';
+import RecordedLiveClasses from '../../components/course/RecordedLiveClasses';
 
 export default function CourseDetailPage() {
     const { courseId } = useParams();
@@ -283,9 +284,12 @@ export default function CourseDetailPage() {
                         </div>
                     </section>
 
-                    {/* Live Sessions (enrolled students only) */}
+                    {/* Live Sessions & Recorded Live Classes (enrolled students only) */}
                     {isEnrolled && (
-                        <CourseLiveSessions sessions={courseLiveSessions} colors={colors} />
+                        <>
+                            <CourseLiveSessions sessions={courseLiveSessions} colors={colors} />
+                            <RecordedLiveClasses courseId={courseId} isEnrolled={isEnrolled} colors={colors} />
+                        </>
                     )}
 
                     {/* Reviews */}

@@ -51,7 +51,9 @@ const isVideoFile = (url = '') =>
     /\.(mp4|webm|mov|avi|mkv|ogv)(\?|$)/i.test(url) ||
     url.includes('/video/upload/') ||
     url.includes('cloudinary.com') ||
-    url.includes('/uploads/recordings/');
+    url.includes('/uploads/recordings/') ||
+    url.includes('/api/live-sessions/recordings/') ||
+    url.includes('/api/local-storage/');
 
 export default function RecordingPlayerPage() {
     const { id } = useParams();
@@ -239,7 +241,10 @@ export default function RecordingPlayerPage() {
     };
 
     // ── Classify the video URL ─────────────────────────────
-    const videoUrl  = recording?.videoUrl || recording?.liveSession?.meetingLink || '';
+    const rawVideoUrl = recording?.videoUrl || recording?.cloudUrl || '';
+    const videoUrl = (rawVideoUrl.startsWith('/api/live-sessions/recordings/') && rawVideoUrl.includes('/stream') && recording?._id)
+        ? liveSessionService.getRecordingStreamUrl(recording._id)
+        : rawVideoUrl;
     const embedSrc  = isYouTubeUrl(videoUrl) ? getYouTubeEmbedUrl(videoUrl) : videoUrl;
     const useEmbed  = isEmbedUrl(videoUrl);
     const useMeeting = isMeetingUrl(videoUrl);

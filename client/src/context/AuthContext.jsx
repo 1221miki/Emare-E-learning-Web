@@ -5,61 +5,79 @@ const AuthContext = createContext(null);
 
 export const useAuth = () => useContext(AuthContext);
 
+const hasValidToken = () => {
+    const t = localStorage.getItem('elms_token');
+    return Boolean(t && t !== 'null' && t !== 'undefined');
+};
+
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(() => {
-        // Hydrate immediately from localStorage — no network round-trip needed to render
+        // Only hydrate cached user if a valid token actually exists alongside it
+        if (!hasValidToken()) {
+            localStorage.removeItem('elms_token');
+            localStorage.removeItem('elms_user');
+            return null;
+        }
         try {
             const saved = localStorage.getItem('elms_user');
             return saved ? JSON.parse(saved) : null;
-        } catch { return null; }
+        } catch {
+            return null;
+        }
     });
-    // Start as FALSE — render immediately using localStorage data.
-    // verifySession runs silently in the background to confirm the token is still valid.
-    const [loading, setLoading] = useState(false);
+    const [loading] = useState(false);
+
+    // Keep React auth state synced when API interceptor invalidates an expired session
+    useEffect(() => {
+        const handleExpired = () => setUser(null);
+        window.addEventListener('emare:auth-expired', handleExpired);
+        return () => window.removeEventListener('emare:auth-expired', handleExpired);
+    }, []);
 
     // On first mount, silently verify token with the server.
-    // We do NOT block rendering — the user sees the page instantly.
-    // If the token is invalid we redirect to login; if server is down we keep the cached user.
+    // Guard against races where the user logs in while the initial getMe() is still in flight.
     useEffect(() => {
         const verifySession = async () => {
-            const token = localStorage.getItem('elms_token');
-            if (!token) return; // no token — nothing to verify, user stays null
+            if (!hasValidToken()) return;
+            const startedToken = localStorage.getItem('elms_token');
             try {
                 const { data } = await authService.getMe();
-                setUser(data.data);
+                if (localStorage.getItem('elms_token') === startedToken && data?.data) {
+                    localStorage.setItem('elms_user', JSON.stringify(data.data));
+                    setUser(data.data);
+                }
             } catch (err) {
                 const status = err?.response?.status;
-                if (status === 401) {
+                if (status === 401 && localStorage.getItem('elms_token') === startedToken) {
                     localStorage.removeItem('elms_token');
                     localStorage.removeItem('elms_user');
                     setUser(null);
                 }
-                // Network errors: keep the localStorage user intact
             }
         };
         verifySession();
     }, []);
 
+    const persistSession = (token, userData) => {
+        window.__emareRedirectingToLogin = false;
+        if (token) localStorage.setItem('elms_token', token);
+        if (userData) localStorage.setItem('elms_user', JSON.stringify(userData));
+        setUser(userData || null);
+    };
+
     const login = useCallback(async (accountEmail, securedPassword) => {
         const normalizedEmail = accountEmail?.trim().toLowerCase();
         const { data } = await authService.login({ accountEmail: normalizedEmail, securedPassword });
-        // 2FA gate: the server withheld the session until the second factor is
-        // verified. Return the body (with twoFactorRequired + pendingToken) and
-        // let the login page drive the verification step.
         if (data?.twoFactorRequired) {
             return data;
         }
-        localStorage.setItem('elms_token', data.token);
-        localStorage.setItem('elms_user', JSON.stringify(data.data));
-        setUser(data.data);
+        persistSession(data.token, data.data);
         return data;
     }, []);
 
     const verifyTwoFactorLogin = useCallback(async (pendingToken, code) => {
         const { data } = await authService.verifyLoginTwoFactor({ pendingToken, code });
-        localStorage.setItem('elms_token', data.token);
-        localStorage.setItem('elms_user', JSON.stringify(data.data));
-        setUser(data.data);
+        persistSession(data.token, data.data);
         return data.data;
     }, []);
 
@@ -85,9 +103,7 @@ export const AuthProvider = ({ children }) => {
 
     const socialAuth = useCallback(async (providerData) => {
         const { data } = await authService.socialLogin(providerData);
-        localStorage.setItem('elms_token', data.token);
-        localStorage.setItem('elms_user', JSON.stringify(data.data));
-        setUser(data.data);
+        persistSession(data.token, data.data);
         return data.data;
     }, []);
 
@@ -98,9 +114,7 @@ export const AuthProvider = ({ children }) => {
 
     const resetPassword = useCallback(async (resetToken, newPassword) => {
         const { data } = await authService.resetPassword({ resetToken, newPassword });
-        localStorage.setItem('elms_token', data.token);
-        localStorage.setItem('elms_user', JSON.stringify(data.data));
-        setUser(data.data);
+        persistSession(data.token, data.data);
         return data.data;
     }, []);
 

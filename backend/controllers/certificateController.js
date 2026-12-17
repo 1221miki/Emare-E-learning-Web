@@ -180,9 +180,16 @@ exports.issueCertificate = async (req, res) => {
         //    Reject even if the frontend was bypassed or cached stale state.
         const report = await buildCompletionReport({ studentRef: student._id, course, enrollment });
         if (!report.eligible) {
+            const pendingDetails = (report.requirements || [])
+                .filter((r) => !r.done)
+                .map((r) => `${r.title}: ${r.detail}`)
+                .slice(0, 3);
+            const reasonMsg = pendingDetails.length > 0
+                ? `Certificate locked — remaining: ${pendingDetails.join('; ')}.`
+                : 'You are not yet eligible for a certificate. Please complete all required lessons, quizzes, assignments, and other course activities.';
             return res.status(400).json({
                 success: false,
-                message: 'You are not yet eligible for a certificate. Please complete all required lessons, quizzes, assignments, and other course activities.',
+                message: reasonMsg,
                 data: { report }
             });
         }

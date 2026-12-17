@@ -98,6 +98,16 @@ const UserSchema = new mongoose.Schema({
         type: [String],
         default: []
     },
+    zoomPersonalMeetingUrl: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    zoomPersonalMeetingPassword: {
+        type: String,
+        trim: true,
+        default: ''
+    },
     socialMediaLinks: {
         linkedin: { type: String, trim: true },
         twitter: { type: String, trim: true },

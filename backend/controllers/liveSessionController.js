@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const LiveSession = require('../models/LiveSession');
 const LiveRecording = require('../models/LiveRecording');
 const Course = require('../models/Course');
@@ -7,6 +9,7 @@ const Notification = require('../models/Notification');
 const meetingService = require('../services/meetingService');
 const { uploadVideo } = require('../services/localStorageService');
 const cloudinaryService = require('../services/cloudinaryService');
+const recordingService = require('../services/recordingService');
 
 const generateJitsiLink = (title) => {
     const slug = `${(title || 'emare-live-session')
@@ -36,6 +39,16 @@ const ZOOM_ENV_VARS = ['ZOOM_ACCOUNT_ID', 'ZOOM_CLIENT_ID', 'ZOOM_CLIENT_SECRET'
 
 const missingZoomEnv = () => ZOOM_ENV_VARS.filter((name) => !process.env[name]);
 
+const isValidZoomUrl = (value) => {
+    if (!isValidHttpUrl(value)) return false;
+    try {
+        const u = new URL(String(value).trim());
+        return /(^|\.)zoom\.us$/i.test(u.hostname);
+    } catch {
+        return false;
+    }
+};
+
 const notifyEnrolledStudents = async (courseId, notificationData) => {
     try {
         const enrollments = await Enrollment.find({ courseRef: courseId }).select('studentRef');
@@ -57,13 +70,7 @@ const notifyEnrolledStudents = async (courseId, notificationData) => {
     }
 };
 
-const getIO = () => {
-    try {
-        return require('../server').io;
-    } catch {
-        return null;
-    }
-};
+const { getIO } = require('../utils/socketRegistry');
 
 const emitToCourse = (courseId, event, data) => {
     const io = getIO();
@@ -75,12 +82,59 @@ const emitToCourse = (courseId, event, data) => {
 exports.getIntegrationStatus = async (req, res) => {
     try {
         const zoomConfigured = await meetingService.providerConfigured('zoom');
+        const userDoc = req.user?.id
+            ? await User.findById(req.user.id).select('zoomPersonalMeetingUrl zoomPersonalMeetingPassword').lean()
+            : null;
         res.status(200).json({
             success: true,
             data: {
                 zoomConfigured,
-                zoomMissingEnv: missingZoomEnv()
+                zoomMissingEnv: missingZoomEnv(),
+                zoomPersonalMeetingUrl: userDoc?.zoomPersonalMeetingUrl || '',
+                zoomPersonalMeetingPassword: userDoc?.zoomPersonalMeetingPassword || ''
             }
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.saveZoomPmi = async (req, res) => {
+    try {
+        const rawUrl = String(req.body?.zoomPersonalMeetingUrl || '').trim();
+        const rawPass = String(req.body?.zoomPersonalMeetingPassword || '').trim();
+
+        if (!rawUrl) {
+            await User.findByIdAndUpdate(req.user.id, {
+                zoomPersonalMeetingUrl: '',
+                zoomPersonalMeetingPassword: ''
+            });
+            return res.status(200).json({
+                success: true,
+                data: { zoomPersonalMeetingUrl: '', zoomPersonalMeetingPassword: '' },
+                message: 'Saved Zoom Personal Meeting link cleared.'
+            });
+        }
+
+        if (!isValidZoomUrl(rawUrl)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Please enter a valid Zoom URL (for example https://zoom.us/j/1234567890).'
+            });
+        }
+
+        await User.findByIdAndUpdate(req.user.id, {
+            zoomPersonalMeetingUrl: rawUrl,
+            zoomPersonalMeetingPassword: rawPass
+        });
+
+        res.status(200).json({
+            success: true,
+            data: {
+                zoomPersonalMeetingUrl: rawUrl,
+                zoomPersonalMeetingPassword: rawPass
+            },
+            message: 'Default Zoom Personal Meeting link saved.'
         });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
@@ -128,12 +182,31 @@ exports.generateSessionMeetingLink = async (req, res) => {
 
         if (normalizedPlatform === 'Zoom') {
             if (!await meetingService.providerConfigured('zoom')) {
-                const missing = missingZoomEnv();
-                return res.status(400).json({
-                    success: false,
-                    code: 'ZOOM_NOT_CONFIGURED',
-                    missing,
-                    message: `Zoom is not configured on this server. Missing backend/.env settings: ${missing.join(', ')}. An administrator must add the Zoom Server-to-Server OAuth credentials and restart the server.`
+                const userDoc = req.user?.id
+                    ? await User.findById(req.user.id).select('zoomPersonalMeetingUrl zoomPersonalMeetingPassword').lean()
+                    : null;
+                if (userDoc?.zoomPersonalMeetingUrl && isValidZoomUrl(userDoc.zoomPersonalMeetingUrl)) {
+                    return res.status(200).json({
+                        success: true,
+                        data: {
+                            url: userDoc.zoomPersonalMeetingUrl,
+                            password: userDoc.zoomPersonalMeetingPassword || '',
+                            provider: 'zoom',
+                            generated: true,
+                            source: 'pmi'
+                        }
+                    });
+                }
+                return res.status(200).json({
+                    success: true,
+                    data: {
+                        url: generateJitsiLink(title),
+                        provider: 'jitsi',
+                        generated: true,
+                        fallback: true,
+                        source: 'instant_room',
+                        note: 'Instant live room generated automatically (Zoom OAuth keys are not configured on the server yet).'
+                    }
                 });
             }
             try {
@@ -149,26 +222,20 @@ exports.generateSessionMeetingLink = async (req, res) => {
                 }
                 return res.status(200).json({
                     success: true,
-                    data: { url: result.url, provider: 'zoom', generated: true }
+                    data: { url: result.url, provider: 'zoom', generated: true, source: 'zoom_api' }
                 });
             } catch (zoomErr) {
-                // Handle Zoom API errors specifically - return 503 with clear message instead of 502
-                console.error('Zoom API error:', zoomErr?.message);
-                const isConfigError = zoomErr?.code === 'PROVIDER_NOT_CONFIGURED' || zoomErr?.message?.includes('not configured') || zoomErr?.message?.includes('credentials');
-                if (isConfigError) {
-                    const missing = missingZoomEnv();
-                    return res.status(400).json({ 
-                        success: false, 
-                        code: 'ZOOM_NOT_CONFIGURED', 
-                        missing, 
-                        message: `Zoom is not configured on this server. Missing backend/.env settings: ${missing.join(', ')}.` 
-                    });
-                }
-                // Network/API error - return 503 (service unavailable) with clear message
-                return res.status(503).json({
-                    success: false,
-                    code: 'ZOOM_API_ERROR',
-                    message: 'Zoom service is temporarily unavailable. Please try again later, or use Jitsi Meet instead.'
+                console.warn('Zoom API fallback notice:', zoomErr?.message);
+                return res.status(200).json({
+                    success: true,
+                    data: {
+                        url: generateJitsiLink(title),
+                        provider: 'jitsi',
+                        generated: true,
+                        fallback: true,
+                        source: 'instant_room',
+                        note: 'Instant live room generated automatically because the Zoom API was unavailable.'
+                    }
                 });
             }
         }
@@ -312,6 +379,28 @@ exports.createLiveSession = async (req, res) => {
             resolvedLink = generateJitsiLink(title);
         } else if (!resolvedLink && normalizedPlatform === 'Google Meet') {
             resolvedLink = generateGoogleMeetLink();
+        } else if (!resolvedLink && normalizedPlatform === 'Zoom') {
+            if (await meetingService.providerConfigured('zoom')) {
+                try {
+                    const start = rest.startTime ? new Date(rest.startTime) : new Date();
+                    const end = new Date(start.getTime() + Math.max(1, Number(rest.durationMinutes) || 60) * 60000);
+                    const zoomRes = await meetingService.generateMeetingUrl({
+                        provider: 'zoom',
+                        title,
+                        startDate: start.toISOString(),
+                        endDate: end.toISOString(),
+                        allowFallback: true
+                    });
+                    resolvedLink = zoomRes.url;
+                } catch {
+                    resolvedLink = generateJitsiLink(title);
+                }
+            } else {
+                const userDoc = await User.findById(req.user.id).select('zoomPersonalMeetingUrl').lean();
+                resolvedLink = (userDoc?.zoomPersonalMeetingUrl && isValidZoomUrl(userDoc.zoomPersonalMeetingUrl))
+                    ? userDoc.zoomPersonalMeetingUrl
+                    : generateJitsiLink(title);
+            }
         }
         if (!resolvedLink) {
             return res.status(400).json({
@@ -324,6 +413,17 @@ exports.createLiveSession = async (req, res) => {
                 success: false,
                 message: 'The meeting link must be a valid http(s) URL.'
             });
+        }
+
+        // Persist instructor's Zoom PMI automatically on first Zoom session if requested or not set yet
+        if (normalizedPlatform === 'Zoom' && isValidZoomUrl(resolvedLink) && req.body.saveAsDefaultZoom !== false) {
+            const currentUser = await User.findById(req.user.id).select('zoomPersonalMeetingUrl').lean();
+            if (!currentUser?.zoomPersonalMeetingUrl || req.body.saveAsDefaultZoom === true) {
+                await User.findByIdAndUpdate(req.user.id, {
+                    zoomPersonalMeetingUrl: resolvedLink,
+                    ...(rest.meetingPassword ? { zoomPersonalMeetingPassword: String(rest.meetingPassword).trim() } : {})
+                }).catch(() => {});
+            }
         }
 
         const PLATFORM_TO_PROVIDER = {
@@ -510,6 +610,10 @@ exports.startLiveSession = async (req, res) => {
         session.actualStartTime = new Date();
         await session.save();
 
+        // Automatically start recording when instructor starts the live class
+        recordingService.cancelAutoFinalizeOnReconnect(session.instructorRef?._id || session.instructorRef);
+        const autoRecording = await recordingService.ensureRecordingStarted(session, session.actualStartTime);
+
         await notifyEnrolledStudents(session.courseRef._id, {
             type: 'event',
             title: 'Live Class Started',
@@ -522,10 +626,27 @@ exports.startLiveSession = async (req, res) => {
             sessionId: session._id, 
             title: session.title,
             meetingLink: session.meetingLink,
-            courseId: session.courseRef._id
+            courseId: session.courseRef._id,
+            recordingStatus: 'recording',
+            recordingId: autoRecording._id,
+            recordingCode: autoRecording.recordingCode
         });
 
-        res.status(200).json({ success: true, data: session, message: 'Live session started successfully' });
+        emitToCourse(session.courseRef._id, 'recordingStatusChanged', {
+            sessionId: session._id,
+            recordingId: autoRecording._id,
+            recordingCode: autoRecording.recordingCode,
+            courseId: session.courseRef._id,
+            status: 'recording',
+            progress: 0
+        });
+
+        res.status(200).json({
+            success: true,
+            data: session,
+            recording: autoRecording,
+            message: 'Live session started and automatic recording is active'
+        });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
     }
@@ -556,87 +677,126 @@ exports.endLiveSession = async (req, res) => {
             });
         }
 
-        const wasRecording = session.recordingStatus === 'recording';
+        const now = new Date();
+        recordingService.cancelAutoFinalizeOnReconnect(session.instructorRef?._id || session.instructorRef);
 
         session.status = 'ended';
         session.isLive = false;
-        session.actualEndTime = new Date();
+        session.actualEndTime = now;
         session.recordingStatus = 'processing';
         await session.save();
 
-        // ── Auto-create / update recording on session end ─────────────
+        // Ensure a real LiveRecording metadata record exists (never copy meeting join links)
         let recording = session.recording?.recordingId
             ? await LiveRecording.findById(session.recording.recordingId)
-            : null;
+            : await LiveRecording.findOne({ liveSession: session._id });
 
         if (!recording) {
-            // Use the session's meeting link as the initial recording URL
-            // (Jitsi, Zoom, Google Meet links serve as the recording source)
-            const initialVideoUrl = session.meetingLink || '';
-            const initialStatus = initialVideoUrl ? 'available' : 'processing';
-
-            recording = await LiveRecording.create({
-                liveSession: session._id,
-                course: session.courseRef._id,
-                instructor: session.instructorRef._id,
-                title: session.title,
-                description: session.description || '',
-                videoUrl: initialVideoUrl,
-                thumbnailUrl: session.courseRef?.thumbnailUrl || '',
-                storageProvider: initialVideoUrl ? 'other' : 'local',
-                fileName: '',
-                fileSize: 0,
-                duration: session.durationMinutes ? session.durationMinutes * 60 : 0,
-                status: initialStatus,
-                isPublished: true,
-                publishedAt: new Date(),
-                recordingStartTime: session.actualStartTime,
-                recordingEndTime: new Date()
-            });
-
-            session.recording = {
-                recordingId: recording._id,
-                recordingUrl: initialVideoUrl,
-                thumbnailUrl: recording.thumbnailUrl,
-                fileName: '',
-                fileSize: 0,
-                duration: recording.duration,
-                storageProvider: initialVideoUrl ? 'other' : 'local',
-                uploadStatus: initialVideoUrl ? 'completed' : 'pending',
-                recordingStartTime: recording.recordingStartTime,
-                recordingEndTime: recording.recordingEndTime
-            };
-            await session.save();
+            recording = await recordingService.ensureRecordingStarted(session, session.actualStartTime || now);
         }
 
-        // Auto-publish if recording already has a video file
-        if (recording.videoUrl && recording.status === 'available' && !recording.isPublished) {
-            recording.isPublished = true;
-            recording.publishedAt = new Date();
-            await recording.save();
-            session.recordingStatus = 'available';
-            await session.save();
+        const elapsedSec = session.actualStartTime
+            ? Math.max(1, Math.round((now - new Date(session.actualStartTime)) / 1000))
+            : (session.durationMinutes ? session.durationMinutes * 60 : 0);
+
+        recording.status = 'processing';
+        recording.recordingEndTime = now;
+        recording.duration = Number(req.body?.duration) || recording.duration || elapsedSec;
+        await recording.save();
+
+        session.recordingStatus = 'processing';
+        if (!session.recording) session.recording = {};
+        session.recording.recordingId = recording._id;
+        session.recording.recordingCode = recording.recordingCode;
+        session.recording.recordingEndTime = now;
+        session.recording.duration = recording.duration;
+        session.recording.uploadStatus = 'uploading';
+        session.recording.uploadProgress = 10;
+        await session.save();
+
+        emitToCourse(session.courseRef._id, 'recordingStatusChanged', {
+            sessionId: session._id,
+            recordingId: recording._id,
+            recordingCode: recording.recordingCode,
+            courseId: session.courseRef._id,
+            status: 'processing',
+            progress: 10
+        });
+
+        const io = getIO();
+        let zoomCloudUrl = '';
+        if (session.platform === 'Zoom' && session.meetingProviderId) {
+            const zoomRec = await meetingService.fetchZoomCloudRecording(session.meetingProviderId);
+            zoomCloudUrl = zoomRec?.playUrl || zoomRec?.downloadUrl || '';
+        }
+
+        const hasRecordedMedia = recordingService.hasSessionChunks(session._id) ||
+            (recording.localFilePath && fs.existsSync(recording.localFilePath)) ||
+            Boolean(zoomCloudUrl);
+
+        if (hasRecordedMedia) {
+            if (req.body?.awaitUpload === true) {
+                const finalized = await recordingService.finalizeAndUploadRecording({
+                    sessionId: session._id,
+                    recordingId: recording._id,
+                    duration: recording.duration,
+                    io,
+                    zoomCloudUrl
+                });
+                recording = finalized.recording;
+            } else {
+                recordingService.finalizeAndUploadRecording({
+                    sessionId: session._id,
+                    recordingId: recording._id,
+                    duration: recording.duration,
+                    io,
+                    zoomCloudUrl
+                }).catch((err) => {
+                    console.error('[endLiveSession] Background recording finalization error:', err.message);
+                });
+            }
+        } else {
+            // Allow up to 20s for a racing browser /auto-save request to deliver the full WebM blob
+            const recId = recording._id;
+            const sessId = session._id;
+            const graceTimer = setTimeout(async () => {
+                try {
+                    const latest = await LiveRecording.findById(recId);
+                    if (latest && latest.status === 'processing' && !latest.videoUrl && !recordingService.hasSessionChunks(sessId)) {
+                        await recordingService.finalizeAndUploadRecording({
+                            sessionId: sessId,
+                            recordingId: recId,
+                            io: getIO()
+                        }).catch(() => {});
+                    }
+                } catch {
+                    // non-fatal
+                }
+            }, 20000);
+            if (typeof graceTimer.unref === 'function') graceTimer.unref();
         }
 
         // Notify enrolled students
         await notifyEnrolledStudents(session.courseRef._id, {
             type: 'event',
             title: 'Live Session Ended',
-            message: `The session "${session.title}" has ended. The recording is now available.`,
+            message: `The session "${session.title}" has ended. Recording is processing and will appear shortly.`,
             link: `/student/dashboard?tab=live`,
-            metadata: { sessionId: session._id, courseId: session.courseRef._id, action: 'session-ended' }
+            metadata: { sessionId: session._id, courseId: session.courseRef._id, recordingId: recording._id, action: 'session-ended' }
         });
 
         emitToCourse(session.courseRef._id, 'liveSessionEnded', {
             sessionId: session._id,
-            courseId: session.courseRef._id
+            courseId: session.courseRef._id,
+            recordingId: recording._id,
+            recordingStatus: session.recordingStatus
         });
 
         res.status(200).json({
             success: true,
             data: session,
-            recording: recording,
-            message: 'Live session ended.'
+            recording,
+            message: 'Live session ended. Recording is uploading automatically.'
         });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
@@ -683,49 +843,22 @@ exports.joinLiveSession = async (req, res) => {
 
 exports.startRecording = async (req, res) => {
     try {
-        const session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle');
+        const session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle thumbnailUrl');
         if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
         
         if (session.instructorRef.toString() !== req.user.id && req.user.assignedRole !== 'Admin') {
             return res.status(403).json({ success: false, message: 'Only the instructor can start recording' });
         }
 
-        const now = new Date();
-        session.recordingStatus = 'recording';
-        if (!session.recording) session.recording = {};
-        session.recording.recordingStartTime = now;
-        session.recording.uploadStatus = 'pending';
-
-        // Create or update LiveRecording entry in MongoDB Atlas
-        let recording = session.recording?.recordingId
-            ? await LiveRecording.findById(session.recording.recordingId)
-            : null;
-
-        if (!recording) {
-            recording = await LiveRecording.create({
-                liveSession: session._id,
-                course: session.courseRef._id,
-                instructor: session.instructorRef,
-                title: session.title,
-                description: session.description || '',
-                videoUrl: '',
-                thumbnailUrl: session.courseRef?.thumbnailUrl || '',
-                status: 'recording',
-                isPublished: false,
-                recordingStartTime: now
-            });
-            session.recording.recordingId = recording._id;
-        } else {
-            recording.status = 'recording';
-            recording.recordingStartTime = now;
-            await recording.save();
-        }
-
-        await session.save();
+        const recording = await recordingService.ensureRecordingStarted(session, new Date());
 
         emitToCourse(session.courseRef._id, 'recordingStatusChanged', {
             sessionId: session._id,
-            status: 'recording'
+            recordingId: recording._id,
+            recordingCode: recording.recordingCode,
+            courseId: session.courseRef._id,
+            status: 'recording',
+            progress: 0
         });
 
         res.status(200).json({ success: true, data: { session, recording }, message: 'Recording started' });
@@ -763,8 +896,21 @@ exports.stopRecording = async (req, res) => {
 
         emitToCourse(session.courseRef._id, 'recordingStatusChanged', {
             sessionId: session._id,
-            status: 'processing'
+            recordingId: recording?._id,
+            courseId: session.courseRef._id,
+            status: 'processing',
+            progress: 10
         });
+
+        if (recordingService.hasSessionChunks(session._id)) {
+            recordingService.finalizeAndUploadRecording({
+                sessionId: session._id,
+                recordingId: recording?._id,
+                io: getIO()
+            }).catch((err) => {
+                console.error('[stopRecording] Finalization error:', err.message);
+            });
+        }
 
         res.status(200).json({ success: true, data: { session, recording }, message: 'Recording stopped, processing...' });
     } catch (err) {
@@ -776,136 +922,32 @@ exports.stopRecording = async (req, res) => {
 exports.uploadRecording = async (req, res) => {
     let session = null;
     try {
-        session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle');
+        session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle thumbnailUrl');
         if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
         
         if (session.instructorRef.toString() !== req.user.id && req.user.assignedRole !== 'Admin') {
             return res.status(403).json({ success: false, message: 'Only the instructor can upload recording' });
         }
 
-        if (!req.file) {
+        if (!req.file && !recordingService.hasSessionChunks(session._id)) {
             return res.status(400).json({ success: false, message: 'No recording file provided' });
         }
 
-        // Set status to Processing while uploading to cloud storage
-        session.recordingStatus = 'processing';
-        if (!session.recording) session.recording = {};
-        session.recording.uploadStatus = 'uploading';
-        await session.save();
-
-        const fileName = req.file.originalname || `recording-${session._id}-${Date.now()}.mp4`;
-        const mimeType = req.file.mimetype || 'video/mp4';
-
-        // 1. Upload to Cloud Storage (Cloudinary)
-        let cloudResult = null;
-        try {
-            console.log(`[Recording] Uploading ${req.file.size} bytes video to Cloudinary cloud storage...`);
-            const cRes = await cloudinaryService.uploadBuffer(req.file.buffer, 'live-recordings', 'video');
-            if (cRes && (cRes.secure_url || cRes.url)) {
-                cloudResult = {
-                    url: cRes.secure_url || cRes.url,
-                    storageProvider: 'cloudinary',
-                    fileName: cRes.original_filename || fileName,
-                    size: cRes.bytes || req.file.size,
-                    duration: Math.round(cRes.duration || Number(req.body.duration) || 0)
-                };
-                console.log(`[Recording] Uploaded to Cloudinary successfully: ${cloudResult.url}`);
-            }
-        } catch (cloudErr) {
-            console.warn('[Recording] Cloudinary upload notice:', cloudErr.message);
-        }
-
-        // 2. Fallback to local storage if Cloudinary upload was not completed
-        if (!cloudResult) {
-            const localResult = await uploadVideo(req.file.buffer, fileName, mimeType);
-            cloudResult = {
-                url: localResult.url,
-                storageProvider: 'local',
-                fileName: localResult.fileName || fileName,
-                size: localResult.size || req.file.size,
-                duration: Math.round(Number(req.body.duration) || 0)
-            };
-        }
-
-        const durationSec = cloudResult.duration || Math.round(Number(req.body.duration) || 0) ||
-            (session.recording?.recordingStartTime && session.recording?.recordingEndTime
-                ? Math.round((new Date(session.recording.recordingEndTime) - new Date(session.recording.recordingStartTime)) / 1000)
-                : (session.durationMinutes ? session.durationMinutes * 60 : 0));
-
-        // 3. Store recording details in MongoDB Atlas
-        let recording = session.recording?.recordingId
-            ? await LiveRecording.findById(session.recording.recordingId)
-            : null;
-
-        if (recording) {
-            recording.videoUrl = cloudResult.url;
-            recording.fileName = cloudResult.fileName;
-            recording.fileSize = cloudResult.size;
-            recording.storageProvider = cloudResult.storageProvider;
-            recording.duration = durationSec;
-            recording.status = 'ready';
-            recording.isPublished = true;
-            recording.publishedAt = new Date();
-            if (req.body.title) recording.title = req.body.title;
-            if (req.body.description) recording.description = req.body.description;
-            await recording.save();
-        } else {
-            recording = await LiveRecording.create({
-                liveSession: session._id,
-                course: session.courseRef._id,
-                instructor: req.user.id,
-                title: req.body.title || session.title,
-                description: req.body.description || session.description || '',
-                videoUrl: cloudResult.url,
-                thumbnailUrl: session.courseRef?.thumbnailUrl || '',
-                storageProvider: cloudResult.storageProvider,
-                fileName: cloudResult.fileName,
-                fileSize: cloudResult.size,
-                duration: durationSec,
-                status: 'ready',
-                isPublished: true,
-                publishedAt: new Date(),
-                recordingStartTime: session.recording?.recordingStartTime || session.actualStartTime,
-                recordingEndTime: session.recording?.recordingEndTime || new Date()
-            });
-        }
-
-        // 4. Update LiveSession
-        session.recording = {
-            ...session.recording,
-            recordingId: recording._id,
-            recordingUrl: cloudResult.url,
-            thumbnailUrl: recording.thumbnailUrl || '',
-            fileName: cloudResult.fileName,
-            fileSize: cloudResult.size,
-            duration: durationSec,
-            storageProvider: cloudResult.storageProvider,
-            uploadStatus: 'completed'
-        };
-        session.recordingStatus = 'ready';
-        await session.save();
-
-        // 5. Notify enrolled students
-        await notifyEnrolledStudents(session.courseRef._id, {
-            type: 'event',
-            title: 'Recording Ready',
-            message: `The recording for "${recording.title}" is now available to watch.`,
-            link: `/student/dashboard?tab=live`,
-            metadata: { recordingId: recording._id, courseId: session.courseRef._id, action: 'watch' }
+        const result = await recordingService.finalizeAndUploadRecording({
+            sessionId: session._id,
+            buffer: req.file?.buffer || null,
+            fileName: req.file?.originalname || '',
+            mimeType: req.file?.mimetype || 'video/webm',
+            duration: Number(req.body?.duration) || 0,
+            title: req.body?.title || '',
+            description: req.body?.description || '',
+            io: getIO()
         });
 
-        emitToCourse(session.courseRef._id, 'recordingPublished', {
-            recordingId: recording._id,
-            courseId: session.courseRef._id,
-            title: recording.title,
-            status: 'ready',
-            videoUrl: cloudResult.url
-        });
-
-        res.status(200).json({ 
-            success: true, 
-            data: { session, recording }, 
-            message: 'Recording saved to cloud storage and marked Ready' 
+        res.status(200).json({
+            success: true,
+            data: result,
+            message: 'Recording uploaded and published successfully'
         });
     } catch (err) {
         console.error('[uploadRecording] Error:', err);
@@ -918,7 +960,7 @@ exports.uploadRecording = async (req, res) => {
             if (session.recording?.recordingId) {
                 await LiveRecording.updateOne(
                     { _id: session.recording.recordingId },
-                    { status: 'failed' }
+                    { status: 'failed', lastUploadError: err.message }
                 ).catch(() => {});
             }
         }
@@ -1001,21 +1043,13 @@ exports.getRecordingsByCourse = async (req, res) => {
         const query = { course: req.params.courseId };
         if (req.user.assignedRole === 'Student') {
             query.isPublished = true;
+            query.status = { $in: ['published', 'ready', 'available'] };
         }
 
         const recordings = await LiveRecording.find(query)
             .populate('instructor', 'fullName avatarUrl')
             .populate('liveSession', 'title startTime meetingLink platform')
             .sort('-createdAt');
-
-        // Self-heal: if videoUrl is missing but liveSession has meetingLink, backfill it
-        await Promise.all(recordings.map(async (rec) => {
-            if (!rec.videoUrl && rec.liveSession?.meetingLink) {
-                rec.videoUrl = rec.liveSession.meetingLink;
-                rec.status = 'available';
-                await LiveRecording.updateOne({ _id: rec._id }, { videoUrl: rec.videoUrl, status: 'available' }).catch(() => {});
-            }
-        }));
 
         res.status(200).json({ success: true, data: recordings });
     } catch (err) {
@@ -1030,21 +1064,13 @@ exports.getStudentRecordings = async (req, res) => {
 
         const recordings = await LiveRecording.find({ 
             course: { $in: courseIds },
-            isPublished: true
+            isPublished: true,
+            status: { $in: ['published', 'ready', 'available'] }
         })
             .populate('instructor', 'fullName avatarUrl')
             .populate('course', 'courseTitle')
             .populate('liveSession', 'title startTime meetingLink platform')
             .sort('-createdAt');
-
-        // Self-heal: if videoUrl is missing but liveSession has meetingLink, backfill it
-        await Promise.all(recordings.map(async (rec) => {
-            if (!rec.videoUrl && rec.liveSession?.meetingLink) {
-                rec.videoUrl = rec.liveSession.meetingLink;
-                rec.status = 'available';
-                await LiveRecording.updateOne({ _id: rec._id }, { videoUrl: rec.videoUrl, status: 'available' }).catch(() => {});
-            }
-        }));
 
         res.status(200).json({ success: true, data: recordings });
     } catch (err) {
@@ -1102,19 +1128,20 @@ exports.publishRecording = async (req, res) => {
             return res.status(403).json({ success: false, message: 'Not authorized' });
         }
 
-        if (recording.status !== 'available') {
-            return res.status(400).json({ success: false, message: 'Recording is not ready to publish' });
+        const hasPlayableMedia = Boolean(recording.videoUrl || recording.cloudUrl || recording.localFilePath);
+        if (!hasPlayableMedia || ['recording', 'processing', 'uploading', 'failed'].includes(recording.status)) {
+            return res.status(400).json({ success: false, message: 'Recording video is not ready to publish yet' });
         }
 
         recording.isPublished = true;
         recording.publishedAt = new Date();
-        recording.status = 'available';
+        recording.status = 'published';
         await recording.save();
 
         if (recording.liveSession) {
             const session = await LiveSession.findById(recording.liveSession);
             if (session) {
-                session.recordingStatus = 'available';
+                session.recordingStatus = 'published';
                 await session.save();
             }
         }
@@ -1172,10 +1199,18 @@ exports.deleteRecording = async (req, res) => {
             return res.status(403).json({ success: false, message: 'Not authorized' });
         }
 
-        const courseId = recording.course._id;
-        const sessionId = recording.liveSession?._id;
+        const courseId = recording.course?._id || recording.course;
+        const sessionId = recording.liveSession?._id || recording.liveSession;
+        const localFilePath = recording.localFilePath;
 
         await recording.deleteOne();
+
+        if (localFilePath && fs.existsSync(localFilePath)) {
+            try { fs.unlinkSync(localFilePath); } catch { /* ignore cleanup error */ }
+        }
+        if (sessionId) {
+            recordingService.cleanupSessionChunks(sessionId);
+        }
 
         if (sessionId) {
             const session = await LiveSession.findById(sessionId);
@@ -1224,19 +1259,213 @@ exports.getInstructorRecordings = async (req, res) => {
     try {
         const recordings = await LiveRecording.find({ instructor: req.user.id })
             .populate('course', 'courseTitle')
+            .populate('instructor', 'fullName avatarUrl')
             .populate('liveSession', 'title startTime meetingLink platform')
             .sort('-createdAt');
-        
-        // Self-heal: if videoUrl is missing but liveSession has meetingLink, backfill it
-        await Promise.all(recordings.map(async (rec) => {
-            if (!rec.videoUrl && rec.liveSession?.meetingLink) {
-                rec.videoUrl = rec.liveSession.meetingLink;
-                rec.status = 'available';
-                await LiveRecording.updateOne({ _id: rec._id }, { videoUrl: rec.videoUrl, status: 'available' }).catch(() => {});
-            }
-        }));
 
         res.status(200).json({ success: true, data: recordings });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.getAllRecordings = async (req, res) => {
+    try {
+        const query = {};
+        if (req.query.status && req.query.status !== 'all') {
+            query.status = req.query.status;
+        }
+        if (req.query.courseId) {
+            query.course = req.query.courseId;
+        }
+
+        const recordings = await LiveRecording.find(query)
+            .populate('course', 'courseTitle')
+            .populate('instructor', 'fullName email avatarUrl')
+            .populate('liveSession', 'title startTime platform')
+            .sort('-createdAt');
+
+        res.status(200).json({ success: true, data: recordings });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.uploadRecordingChunk = async (req, res) => {
+    try {
+        const session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle thumbnailUrl');
+        if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
+
+        if (session.instructorRef.toString() !== req.user.id && req.user.assignedRole !== 'Admin') {
+            return res.status(403).json({ success: false, message: 'Only the instructor can stream recording chunks' });
+        }
+
+        const chunkBuffer = req.file?.buffer;
+        if (!chunkBuffer || chunkBuffer.length === 0) {
+            return res.status(400).json({ success: false, message: 'Empty recording chunk' });
+        }
+
+        let recording = session.recording?.recordingId
+            ? await LiveRecording.findById(session.recording.recordingId)
+            : await LiveRecording.findOne({ liveSession: session._id });
+
+        if (!recording) {
+            recording = await recordingService.ensureRecordingStarted(session, session.actualStartTime || new Date());
+        }
+
+        const chunkIndex = Number(req.body?.chunkIndex ?? recording.chunkCount ?? 0);
+        const mimeType = req.body?.mimeType || req.file.mimetype || 'video/webm';
+        const chunkMeta = await recordingService.saveRecordingChunk(session._id, chunkBuffer, chunkIndex, mimeType);
+
+        recording.chunkCount = chunkMeta.chunkCount;
+        recording.fileSize = chunkMeta.totalBytes;
+        recording.mimeType = chunkMeta.mimeType;
+        await recording.save();
+
+        res.status(200).json({
+            success: true,
+            data: {
+                recordingId: recording._id,
+                recordingCode: recording.recordingCode,
+                chunkCount: chunkMeta.chunkCount,
+                totalBytes: chunkMeta.totalBytes
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.beaconStopRecording = async (req, res) => {
+    try {
+        const session = await LiveSession.findById(req.params.id).populate('courseRef', 'courseTitle thumbnailUrl');
+        if (!session) return res.status(404).json({ success: false, message: 'Session not found' });
+
+        if (session.instructorRef.toString() !== req.user.id && req.user.assignedRole !== 'Admin') {
+            return res.status(403).json({ success: false, message: 'Not authorized' });
+        }
+
+        recordingService.cancelAutoFinalizeOnReconnect(req.user.id);
+
+        if (session.status === 'live') {
+            session.status = 'ended';
+            session.isLive = false;
+            session.actualEndTime = new Date();
+            session.recordingStatus = 'processing';
+            await session.save();
+
+            emitToCourse(session.courseRef._id, 'liveSessionEnded', {
+                sessionId: session._id,
+                courseId: session.courseRef._id
+            });
+        }
+
+        if (recordingService.hasSessionChunks(session._id)) {
+            recordingService.finalizeAndUploadRecording({
+                sessionId: session._id,
+                duration: Number(req.body?.duration) || 0,
+                io: getIO()
+            }).catch((err) => {
+                console.error('[beaconStopRecording] Finalization error:', err.message);
+            });
+        }
+
+        res.status(200).json({ success: true, message: 'Recording finalization triggered' });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.retryRecordingUpload = async (req, res) => {
+    try {
+        const recording = await LiveRecording.findById(req.params.id).populate('liveSession');
+        if (!recording) return res.status(404).json({ success: false, message: 'Recording not found' });
+
+        if (recording.instructor.toString() !== req.user.id && req.user.assignedRole !== 'Admin') {
+            return res.status(403).json({ success: false, message: 'Not authorized' });
+        }
+
+        const sessionId = recording.liveSession?._id || recording.liveSession;
+        if (!sessionId) {
+            return res.status(400).json({ success: false, message: 'Associated live session not found' });
+        }
+
+        const result = await recordingService.finalizeAndUploadRecording({
+            sessionId,
+            recordingId: recording._id,
+            io: getIO()
+        });
+
+        res.status(200).json({
+            success: true,
+            data: result.recording,
+            message: result.recording.status === 'published'
+                ? 'Recording uploaded and published successfully'
+                : 'Retry completed'
+        });
+    } catch (err) {
+        res.status(500).json({ success: false, message: err.message });
+    }
+};
+
+exports.streamRecording = async (req, res) => {
+    try {
+        const recording = await LiveRecording.findById(req.params.id);
+        if (!recording) {
+            return res.status(404).json({ success: false, message: 'Recording not found' });
+        }
+
+        const role = req.user.assignedRole;
+        if (role === 'Student') {
+            const enrolled = await Enrollment.findOne({ studentRef: req.user.id, courseRef: recording.course });
+            if (!enrolled) {
+                return res.status(403).json({ success: false, message: 'Not enrolled in this course' });
+            }
+            if (!recording.isPublished) {
+                return res.status(403).json({ success: false, message: 'This recording is not published' });
+            }
+        } else if (role === 'Instructor' && recording.instructor.toString() !== req.user.id) {
+            return res.status(403).json({ success: false, message: 'Not authorized to stream this recording' });
+        }
+
+        const localPath = recording.localFilePath;
+        if (localPath && fs.existsSync(localPath)) {
+            const stat = fs.statSync(localPath);
+            const fileSize = stat.size;
+            const contentType = recording.mimeType || 'video/webm';
+            const range = req.headers.range;
+
+            if (range) {
+                const parts = range.replace(/bytes=/, '').split('-');
+                const start = parseInt(parts[0], 10);
+                const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+                const chunkSize = (end - start) + 1;
+
+                res.writeHead(206, {
+                    'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+                    'Accept-Ranges': 'bytes',
+                    'Content-Length': chunkSize,
+                    'Content-Type': contentType
+                });
+                return fs.createReadStream(localPath, { start, end }).pipe(res);
+            }
+
+            res.writeHead(200, {
+                'Content-Length': fileSize,
+                'Content-Type': contentType,
+                'Accept-Ranges': 'bytes'
+            });
+            return fs.createReadStream(localPath).pipe(res);
+        }
+
+        if (recording.cloudUrl && /^https?:\/\//i.test(recording.cloudUrl)) {
+            return res.redirect(recording.cloudUrl);
+        }
+        if (recording.videoUrl && /^https?:\/\//i.test(recording.videoUrl)) {
+            return res.redirect(recording.videoUrl);
+        }
+
+        return res.status(404).json({ success: false, message: 'Recording video file not found' });
     } catch (err) {
         res.status(500).json({ success: false, message: err.message });
     }

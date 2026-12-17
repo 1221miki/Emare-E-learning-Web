@@ -1,18 +1,30 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { liveSessionService } from '../../services/api';
 import {
+    onRecordingStatusChanged,
+    offRecordingStatusChanged,
+    onRecordingProgress,
+    offRecordingProgress,
+    onRecordingPublished,
+    offRecordingPublished,
+    onRecordingUnpublished,
+    offRecordingUnpublished,
+    onRecordingDeleted,
+    offRecordingDeleted
+} from '../../services/socket';
+import { LiveSessionRecorder } from '../../services/jitsiRecorderService';
+import {
     Video, Plus, Play, Square, Link2, RadioTower,
     Clock, CalendarDays, User, CheckCircle, AlertCircle,
-    Film, BookOpen, RefreshCw, Edit3, Trash2, Upload
+    Film, BookOpen, RefreshCw, Edit3, Trash2, Upload,
+    Eye, EyeOff, RotateCcw
 } from 'lucide-react';
 import LiveSessionFormModal from './LiveSessionFormModal';
 import RecordingPlayerModal from '../RecordingPlayerModal';
 import JitsiMeetingModal from '../JitsiMeetingModal';
 import RecordingManagementModal from './RecordingManagementModal';
 import RecordingStatusBadge from '../RecordingStatusBadge';
-import { isMeetingUrl } from '../../utils/videoPlayer';
 
 const StatusBadge = ({ status }) => {
     const { theme } = useTheme();
@@ -37,11 +49,23 @@ const StatusBadge = ({ status }) => {
     );
 };
 
+const fmtDur = (sec) => {
+    if (!sec || sec <= 0) return '—';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    const h = Math.floor(m / 60);
+    if (h > 0) return `${h}h ${m % 60}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+};
+
+const fmtTimer = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+
 // ── Main component ─────────────────────────────────────────
 export default function InstructorLiveSessions({ courses = [] }) {
     const { theme, colors: c } = useTheme();
     const isDark = theme === 'dark';
-    const navigate = useNavigate();
+    const externalRecorderRef = useRef(null);
 
     const [sessions,      setSessions]      = useState([]);
     const [recordings,    setRecordings]    = useState([]);
@@ -55,6 +79,7 @@ export default function InstructorLiveSessions({ courses = [] }) {
     const [activeRecording, setActiveRecording] = useState(null);
     const [activeMeeting, setActiveMeeting] = useState(null);
     const [recordingModal, setRecordingModal] = useState({ show: false, session: null, recording: null });
+    const [extRecState, setExtRecState] = useState({ sessionId: null, title: '', status: null, seconds: 0 });
 
     const flash = (type, text) => {
         setActionMsg({ type, text });
@@ -80,20 +105,101 @@ export default function InstructorLiveSessions({ courses = [] }) {
 
     useEffect(() => { fetchData(); }, [fetchData]);
 
+    useEffect(() => {
+        const handleRecUpdate = (data) => {
+            if (!data) return;
+            if (data.sessionId) {
+                setSessions(prev => prev.map(s =>
+                    String(s._id) === String(data.sessionId)
+                        ? { ...s, recordingStatus: data.status || s.recordingStatus }
+                        : s
+                ));
+            }
+            if (data.recordingId) {
+                setRecordings(prev => {
+                    const exists = prev.some(r => String(r._id) === String(data.recordingId));
+                    if (!exists) {
+                        liveSessionService.getInstructorRecordings()
+                            .then(r => setRecordings(r.data?.data || []))
+                            .catch(() => {});
+                        return prev;
+                    }
+                    return prev.map(r =>
+                        String(r._id) === String(data.recordingId)
+                            ? {
+                                  ...r,
+                                  status: data.status || r.status,
+                                  uploadProgress: typeof data.progress === 'number' ? data.progress : r.uploadProgress,
+                                  videoUrl: data.videoUrl || r.videoUrl,
+                                  thumbnailUrl: data.thumbnailUrl || r.thumbnailUrl,
+                                  duration: data.duration || r.duration,
+                                  isPublished: data.status === 'published' ? true : r.isPublished
+                              }
+                            : r
+                    );
+                });
+            }
+        };
+
+        const handleUnpublished = (data) => {
+            if (data?.recordingId) {
+                setRecordings(prev => prev.map(r => String(r._id) === String(data.recordingId) ? { ...r, isPublished: false } : r));
+            }
+        };
+
+        const handleDeleted = (data) => {
+            if (data?.recordingId) {
+                setRecordings(prev => prev.filter(r => String(r._id) !== String(data.recordingId)));
+            }
+        };
+
+        onRecordingStatusChanged(handleRecUpdate);
+        onRecordingProgress(handleRecUpdate);
+        onRecordingPublished(handleRecUpdate);
+        onRecordingUnpublished(handleUnpublished);
+        onRecordingDeleted(handleDeleted);
+
+        return () => {
+            offRecordingStatusChanged(handleRecUpdate);
+            offRecordingProgress(handleRecUpdate);
+            offRecordingPublished(handleRecUpdate);
+            offRecordingUnpublished(handleUnpublished);
+            offRecordingDeleted(handleDeleted);
+        };
+    }, []);
+
     // ── Actions ────────────────────────────────────────────
     const handleStart = async (session) => {
-        if (!window.confirm(`Start "${session.title}" now? Enrolled students will be notified.`)) return;
+        if (!window.confirm(`Start "${session.title}" now? Automatic recording will begin and enrolled students will be notified.`)) return;
         setProcessingId(session._id + '_start');
         try {
             const res = await liveSessionService.startSession(session._id);
-            setSessions(prev => prev.map(s => s._id === session._id ? res.data.data : s));
-            flash('success', 'Session started — students have been notified.');
-            if (session.meetingLink) {
-                if (/zoom\.us\/j\//i.test(session.meetingLink)) {
+            const startedSession = res.data.data;
+            const autoRec = res.data.recording;
+            setSessions(prev => prev.map(s => s._id === session._id ? startedSession : s));
+            if (autoRec) {
+                setRecordings(prev => [autoRec, ...prev.filter(r => r._id !== autoRec._id)]);
+            }
+            flash('success', 'Session started & automatic recording is active — students notified.');
+
+            const isJitsi = /meet\.jit\.si/i.test(session.meetingLink || '');
+            if (session.meetingLink && isJitsi) {
+                setActiveMeeting({ url: session.meetingLink, session: startedSession });
+            } else {
+                // Non-Jitsi (Zoom / Google Meet / Custom): open meeting tab + auto-capture screen/audio
+                if (session.meetingLink) {
                     window.open(session.meetingLink, '_blank', 'noopener,noreferrer');
-                } else {
-                    setActiveMeeting({ url: session.meetingLink, session });
                 }
+                const recorder = new LiveSessionRecorder(session._id, {
+                    enableMediaCapture: true,
+                    preferDisplayCapture: true,
+                    sessionTitle: session.title,
+                    onStatusChange: (status) => setExtRecState(prev => ({ ...prev, sessionId: session._id, title: session.title, status })),
+                    onTimerTick: (seconds) => setExtRecState(prev => ({ ...prev, seconds }))
+                });
+                externalRecorderRef.current = recorder;
+                await recorder.start().catch(() => {});
+                setExtRecState({ sessionId: session._id, title: session.title, status: 'recording', seconds: 0 });
             }
         } catch (err) {
             flash('error', err.response?.data?.message || 'Failed to start session.');
@@ -101,26 +207,61 @@ export default function InstructorLiveSessions({ courses = [] }) {
     };
 
     const handleEnd = async (session) => {
-        if (!window.confirm(`End "${session.title}"?`)) return;
+        if (!window.confirm(`End "${session.title}" and automatically save & publish the recording?`)) return;
         setProcessingId(session._id + '_end');
         try {
-            const res = await liveSessionService.endSession(session._id);
-            const updatedSession = res.data.data;
-            const newRecording = res.data.recording;
-            setSessions(prev => prev.map(s => s._id === session._id ? updatedSession : s));
-            if (newRecording) {
-                setRecordings(prev => {
-                    const exists = prev.find(r => r._id === newRecording._id);
-                    return exists ? prev : [newRecording, ...prev];
-                });
+            if (externalRecorderRef.current && String(externalRecorderRef.current.sessionId) === String(session._id)) {
+                await externalRecorderRef.current.stop();
+                externalRecorderRef.current = null;
+                setExtRecState({ sessionId: null, title: '', status: null, seconds: 0 });
+            } else {
+                const res = await liveSessionService.endSession(session._id);
+                const updatedSession = res.data.data;
+                const newRecording = res.data.recording;
+                setSessions(prev => prev.map(s => s._id === session._id ? updatedSession : s));
+                if (newRecording) {
+                    setRecordings(prev => {
+                        const exists = prev.find(r => r._id === newRecording._id);
+                        return exists ? prev.map(r => r._id === newRecording._id ? newRecording : r) : [newRecording, ...prev];
+                    });
+                }
             }
-            flash('success', 'Session ended.');
-            // Refresh recordings list
-            liveSessionService.getInstructorRecordings()
-                .then(r => setRecordings(r.data?.data || []))
-                .catch(() => {});
+            flash('success', 'Session ended — recording is uploading automatically.');
+            liveSessionService.getInstructorSessions().then(r => setSessions(r.data?.data || [])).catch(() => {});
+            liveSessionService.getInstructorRecordings().then(r => setRecordings(r.data?.data || [])).catch(() => {});
         } catch (err) {
             flash('error', err.response?.data?.message || 'Failed to end session.');
+        } finally { setProcessingId(null); }
+    };
+
+    const handleTogglePublishRecording = async (rec) => {
+        setProcessingId(rec._id + '_pub');
+        try {
+            if (rec.isPublished) {
+                const res = await liveSessionService.unpublishRecording(rec._id);
+                setRecordings(prev => prev.map(r => r._id === rec._id ? { ...r, ...res.data.data } : r));
+                flash('success', 'Recording unpublished.');
+            } else {
+                const res = await liveSessionService.publishRecording(rec._id);
+                setRecordings(prev => prev.map(r => r._id === rec._id ? { ...r, ...res.data.data } : r));
+                flash('success', 'Recording published to enrolled students.');
+            }
+        } catch (err) {
+            flash('error', err.response?.data?.message || 'Failed to update publish status.');
+        } finally { setProcessingId(null); }
+    };
+
+    const handleRetryRecording = async (rec) => {
+        setProcessingId(rec._id + '_retry');
+        try {
+            const res = await liveSessionService.retryRecording(rec._id);
+            const updated = res.data?.data;
+            if (updated) {
+                setRecordings(prev => prev.map(r => r._id === rec._id ? { ...r, ...updated } : r));
+            }
+            flash('success', res.data?.message || 'Retry complete.');
+        } catch (err) {
+            flash('error', err.response?.data?.message || 'Retry failed.');
         } finally { setProcessingId(null); }
     };
 
@@ -211,6 +352,28 @@ export default function InstructorLiveSessions({ courses = [] }) {
                 </div>
             </div>
 
+            {/* ── Active External Recording Banner ──────────── */}
+            {extRecState.sessionId && (
+                <div style={{ padding: '12px 16px', borderRadius: '12px', marginBottom: '18px', background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                        <RecordingStatusBadge status={extRecState.status || 'recording'} />
+                        <span style={{ color: c.text, fontWeight: '700', fontSize: '13px' }}>{extRecState.title}</span>
+                        <span style={{ color: '#f87171', fontFamily: 'monospace', fontWeight: '800', fontSize: '13px' }}>
+                            {fmtTimer(extRecState.seconds)}
+                        </span>
+                    </div>
+                    <button
+                        onClick={() => {
+                            const s = sessions.find(item => item._id === extRecState.sessionId);
+                            if (s) handleEnd(s);
+                        }}
+                        style={{ ...dangerBtn, background: 'linear-gradient(135deg,#ef4444,#dc2626)', color: '#fff', padding: '7px 14px' }}
+                    >
+                        <Square size={12} fill="#fff" /> End Class & Save Recording
+                    </button>
+                </div>
+            )}
+
             {/* ── Feedback banner ───────────────────────────── */}
             {actionMsg && (
                 <div style={{ padding: '12px 16px', borderRadius: '10px', marginBottom: '20px', fontWeight: '600', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px', background: actionMsg.type === 'success' ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.12)', color: actionMsg.type === 'success' ? '#4ade80' : '#f87171', border: `1px solid ${actionMsg.type === 'success' ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}` }}>
@@ -281,10 +444,11 @@ export default function InstructorLiveSessions({ courses = [] }) {
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
                                                     <h3 style={{ color: c.text, fontSize: '16px', fontWeight: '800', margin: 0 }}>{session.title}</h3>
                                                     <StatusBadge status={session.status} />
-                                                    {isEnded && rec?.isPublished && (
-                                                        <span style={{ background: 'rgba(34,197,94,0.12)', color: '#4ade80', padding: '2px 8px', borderRadius: '20px', fontSize: '10px', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                                                            <Film size={10} /> Recording available
-                                                        </span>
+                                                    {(isLive || session.recordingStatus === 'recording') && (
+                                                        <RecordingStatusBadge status="recording" />
+                                                    )}
+                                                    {isEnded && rec && (
+                                                        <RecordingStatusBadge status={rec.status} progress={rec.uploadProgress} isPublished={rec.isPublished} />
                                                     )}
                                                 </div>
                                                 {session.description && <p style={{ color: c.textMuted, fontSize: '13px', margin: '0 0 8px', lineHeight: 1.5 }}>{session.description}</p>}
@@ -377,32 +541,77 @@ export default function InstructorLiveSessions({ courses = [] }) {
                                     </div>
 
                                     {/* Info */}
-                                    <div style={{ flex: 1, minWidth: '180px' }}>
+                                    <div style={{ flex: 1, minWidth: '200px' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '5px', flexWrap: 'wrap' }}>
                                             <h3 style={{ color: c.text, fontSize: '14px', fontWeight: '700', margin: 0 }}>{rec.title}</h3>
-                                            <RecordingStatusBadge status={rec.status || (rec.videoUrl ? 'ready' : 'processing')} />
+                                            <RecordingStatusBadge
+                                                status={rec.status || (rec.videoUrl ? 'published' : 'processing')}
+                                                progress={rec.uploadProgress}
+                                                isPublished={rec.isPublished}
+                                            />
+                                            {rec.recordingCode && (
+                                                <span style={{ fontSize: '11px', fontFamily: 'monospace', color: c.textMuted, background: 'rgba(148,163,184,0.12)', padding: '2px 7px', borderRadius: '6px' }}>
+                                                    {rec.recordingCode}
+                                                </span>
+                                            )}
                                         </div>
                                         <div style={{ display: 'flex', gap: '12px', fontSize: '12px', color: c.textMuted, flexWrap: 'wrap' }}>
                                             {rec.course?.courseTitle && <span><BookOpen size={11} style={{ marginRight: 3 }} />{rec.course.courseTitle}</span>}
                                             {rec.liveSession?.title && <span><RadioTower size={11} style={{ marginRight: 3 }} />{rec.liveSession.title}</span>}
-                                            {rec.publishedAt && <span>Available since {new Date(rec.publishedAt).toLocaleDateString()}</span>}
+                                            <span><CalendarDays size={11} style={{ marginRight: 3 }} />{new Date(rec.recordingStartTime || rec.createdAt).toLocaleDateString()}</span>
+                                            <span><Clock size={11} style={{ marginRight: 3 }} />{fmtDur(rec.duration)}</span>
                                         </div>
+                                        {['processing', 'uploading'].includes(rec.status) && typeof rec.uploadProgress === 'number' && (
+                                            <div style={{ marginTop: '8px', maxWidth: '280px' }}>
+                                                <div style={{ height: '5px', borderRadius: '4px', background: c.border, overflow: 'hidden' }}>
+                                                    <div style={{ height: '100%', width: `${rec.uploadProgress}%`, background: 'linear-gradient(90deg,#3b82f6,#22c55e)', transition: 'width 0.3s ease' }} />
+                                                </div>
+                                            </div>
+                                        )}
+                                        {rec.lastUploadError && (
+                                            <div style={{ marginTop: '5px', color: '#f87171', fontSize: '11px' }}>{rec.lastUploadError}</div>
+                                        )}
                                     </div>
 
-                                    {/* Play / Upload + Delete */}
-                                    <div style={{ display: 'flex', gap: '8px', flexShrink: 0, alignItems: 'center' }}>
+                                    {/* Actions: Play, Publish/Unpublish, Retry, Edit/Upload, Delete */}
+                                    <div style={{ display: 'flex', gap: '8px', flexShrink: 0, alignItems: 'center', flexWrap: 'wrap' }}>
+                                        {Boolean(rec.videoUrl || rec.cloudUrl) && (
+                                            <button
+                                                onClick={() => setActiveRecording(rec)}
+                                                style={{ background: 'linear-gradient(135deg,#22c55e,#16a34a)', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: '800', fontSize: '12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', boxShadow: '0 3px 10px rgba(34,197,94,0.3)' }}
+                                            >
+                                                <Play size={13} fill="#fff" /> Watch
+                                            </button>
+                                        )}
+                                        {rec.status === 'failed' && (
+                                            <button
+                                                onClick={() => handleRetryRecording(rec)}
+                                                disabled={processingId === rec._id + '_retry'}
+                                                style={{ ...btn('rgba(59,130,246,0.14)', '#60a5fa'), border: '1px solid rgba(59,130,246,0.35)', fontSize: '11px', padding: '7px 11px' }}
+                                            >
+                                                <RotateCcw size={12} /> {processingId === rec._id + '_retry' ? 'Retrying…' : 'Retry'}
+                                            </button>
+                                        )}
+                                        {Boolean(rec.videoUrl || rec.cloudUrl) && (
+                                            <button
+                                                onClick={() => handleTogglePublishRecording(rec)}
+                                                disabled={processingId === rec._id + '_pub'}
+                                                style={{
+                                                    ...btn(rec.isPublished ? 'rgba(245,158,11,0.12)' : 'rgba(34,197,94,0.12)', rec.isPublished ? '#f59e0b' : '#4ade80'),
+                                                    border: `1px solid ${rec.isPublished ? 'rgba(245,158,11,0.35)' : 'rgba(34,197,94,0.35)'}`,
+                                                    fontSize: '11px', padding: '7px 11px'
+                                                }}
+                                            >
+                                                {rec.isPublished ? <EyeOff size={12} /> : <Eye size={12} />}
+                                                {rec.isPublished ? 'Unpublish' : 'Publish'}
+                                            </button>
+                                        )}
                                         <button
-                                            onClick={() => setActiveRecording(rec)}
-                                            style={{ background: 'linear-gradient(135deg,#22c55e,#16a34a)', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 16px', fontWeight: '800', fontSize: '12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', boxShadow: '0 3px 10px rgba(34,197,94,0.3)' }}
-                                        >
-                                            <Play size={13} fill="#fff" /> Play Recording
-                                        </button>
-                                        <button
-                                            onClick={() => openRecordingModal(null, rec)}
+                                            onClick={() => openRecordingModal(rec.liveSession || null, rec)}
                                             style={{ ...btn('transparent', c.textMuted), border: `1px solid ${c.border}`, fontSize: '11px', padding: '7px 11px' }}
-                                            title="Upload file or change URL"
+                                            title="Upload file or edit details"
                                         >
-                                            <Upload size={12} /> {rec.videoUrl ? 'Edit URL' : 'Upload'}
+                                            <Upload size={12} /> {rec.videoUrl ? 'Edit' : 'Upload'}
                                         </button>
                                         <button onClick={() => handleDeleteRecording(rec)} disabled={processingId === rec._id + '_del'} style={{ ...btn('transparent', '#f87171'), border: '1px solid rgba(239,68,68,0.25)', fontSize: '11px', padding: '7px 11px' }}>
                                             <Trash2 size={12} /> {processingId === rec._id + '_del' ? '…' : 'Delete'}

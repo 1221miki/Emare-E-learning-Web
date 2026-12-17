@@ -35,21 +35,26 @@ const createEmailVerification = () => {
     };
 };
 
+const buildAuthCookieOptions = () => {
+    const isProd = process.env.NODE_ENV === 'production';
+    return {
+        httpOnly: true,
+        path: '/',
+        secure: isProd,
+        sameSite: isProd ? 'None' : 'lax',
+        maxAge: 7 * 24 * 60 * 60 * 1000
+    };
+};
+
 // Helper: Generate JWT and set as HTTP-Only cookie
 const sendTokenResponse = (user, statusCode, res) => {
     const token = jwt.sign(
         { id: user._id, lastLogin: user.lastLoginTimestamp ? user.lastLoginTimestamp.getTime() : null }, 
         process.env.JWT_SECRET, 
-        { expiresIn: process.env.JWT_EXPIRE || '120m' }
+        { expiresIn: process.env.JWT_EXPIRE || '7d' }
     );
 
-    const cookieOptions = {
-        httpOnly: true, // Prevents XSS access via document.cookie
-        secure: process.env.NODE_ENV === 'production', // HTTPS only in production
-        // Allow cross-site cookies in production when frontend and backend are on different origins.
-        sameSite: process.env.NODE_ENV === 'production' ? 'None' : 'lax',
-        maxAge: 120 * 60 * 1000 // 120 minutes in milliseconds
-    };
+    const cookieOptions = buildAuthCookieOptions();
 
     res.status(statusCode)
         .cookie('token', token, cookieOptions)
@@ -323,10 +328,10 @@ const logout = async (req, res, next) => {
                 description: `${req.user.assignedRole} user (${req.user.accountEmail}) logged out.`,
                 targetType: 'User', targetId: req.user._id, targetLabel: req.user.accountEmail });
         }
-        res.cookie('token', 'expired', {
-            httpOnly: true,
-            expires: new Date(Date.now() + 5 * 1000) // Expire in 5 seconds
-        });
+        const clearOpts = buildAuthCookieOptions();
+        delete clearOpts.maxAge;
+        res.clearCookie('token', clearOpts);
+        res.clearCookie('token', { httpOnly: true, path: '/' });
         res.status(200).json({ success: true, message: 'Logged out successfully.' });
     } catch (err) {
         next(err);
@@ -676,7 +681,7 @@ const resetPassword = async (req, res, next) => {
             token: jwt.sign(
                 { id: user._id, lastLogin: user.lastLoginTimestamp ? user.lastLoginTimestamp.getTime() : null },
                 process.env.JWT_SECRET,
-                { expiresIn: process.env.JWT_EXPIRE || '120m' }
+                { expiresIn: process.env.JWT_EXPIRE || '7d' }
             )
         });
     } catch (err) {
@@ -1073,7 +1078,9 @@ const verifyTwoFactorLogin = async (req, res, next) => {
         const is2FAActive = sysSettings ? (sysSettings.twoFactorAuthEnabled !== false && sysSettings.twoFactorAuth !== false && sysSettings.requireMfa !== false) : true;
         if (!is2FAActive) {
             // Admin turned off 2FA system-wide while user was logging in: bypass and sign in
-            sendTokenResponse(user, 200, res, req);
+            user.lastLoginTimestamp = Date.now();
+            await user.save({ validateBeforeSave: false });
+            sendTokenResponse(user, 200, res);
             return;
         }
 

@@ -1,3 +1,4 @@
+const dns = require('dns');
 const mongoose = require('mongoose');
 
 /**
@@ -66,12 +67,30 @@ function scheduleDbRetry() {
     if (typeof dbRetryTimer.unref === 'function') dbRetryTimer.unref();
 }
 
+async function connectMongoose(uri, options) {
+    try {
+        return await mongoose.connect(uri, options);
+    } catch (err) {
+        const msg = String(err?.message || '');
+        const isSrvDnsError =
+            uri.startsWith('mongodb+srv://') &&
+            (msg.includes('querySrv') || msg.includes('queryTxt'));
+
+        if (!isSrvDnsError) throw err;
+
+        // Local hotspot/router DNS often refuses SRV/TXT queries; quietly retry
+        // with public DNS resolvers before treating Atlas as unreachable.
+        dns.setServers(['8.8.8.8', '1.1.1.1']);
+        return await mongoose.connect(uri, options);
+    }
+}
+
 const connectDB = async () => {
     const configuredUri = process.env.MONGODB_URI || process.env.MONGO_URI || 'mongodb://localhost:27017/emare-elms';
 
     // ── 1. Try the configured URI ──────────────────────────────────────────────
     try {
-        const conn = await mongoose.connect(configuredUri, {
+        const conn = await connectMongoose(configuredUri, {
             useNewUrlParser: true,
             useUnifiedTopology: true,
             retryWrites: true,

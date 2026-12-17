@@ -23,6 +23,8 @@ const API = axios.create({
     headers: { 'Content-Type': 'application/json' }
 });
 
+const isValidStoredToken = (val) => Boolean(val && val !== 'null' && val !== 'undefined');
+
 // The app relies on HTTP-only auth cookie for authentication.
 // Keep withCredentials enabled so the backend can validate the current session.
 API.interceptors.request.use(
@@ -30,27 +32,53 @@ API.interceptors.request.use(
         // Also send JWT as Authorization header so it works when the HTTP-only
         // cookie isn't transmitted (e.g. phone accessing via network IP vs localhost).
         const token = localStorage.getItem('elms_token');
-        if (token) {
+        if (isValidStoredToken(token)) {
             config.headers['Authorization'] = `Bearer ${token}`;
+            config._sentAuthToken = token;
+        } else {
+            config._sentAuthToken = null;
         }
         return config;
     },
     (error) => Promise.reject(error)
 );
 
-// Handle expired session globally - redirect to login only for protected routes
+// Handle expired session globally & seamlessly store sliding-refresh tokens
 API.interceptors.response.use(
-    (response) => response,
+    (response) => {
+        const refreshed = response?.headers?.['x-refreshed-token'];
+        if (refreshed && isValidStoredToken(refreshed)) {
+            localStorage.setItem('elms_token', refreshed);
+        }
+        return response;
+    },
     (error) => {
         if (error.response?.status === 401) {
+            const reqUrl = String(error.config?.url || '');
+            // Auth form submissions and public routes must never trigger a session wipe / hard redirect
+            const skipAuthWipe = /\/auth\/(login|register|social-login|forgot-password|reset-password|verify-email|2fa\/)/.test(reqUrl) ||
+                reqUrl.startsWith('/events/');
+            if (skipAuthWipe) {
+                return Promise.reject(error);
+            }
+
+            // Ignore stale 401s from pre-login in-flight requests if a newer login token is already stored
+            const activeToken = localStorage.getItem('elms_token');
+            const sentToken = error.config?._sentAuthToken || null;
+            if (isValidStoredToken(activeToken) && sentToken !== activeToken) {
+                return Promise.reject(error);
+            }
+
             localStorage.removeItem('elms_token');
             localStorage.removeItem('elms_user');
-            const publicPaths = ['/login', '/register', '/', '/about', '/contact', '/help', '/privacy', '/terms', '/cookies', '/courses', '/search', '/categories', '/leaderboard', '/payment/callback', '/payment/success', '/payment/failed', '/events'];
+            window.dispatchEvent(new CustomEvent('emare:auth-expired'));
+
+            const publicPaths = ['/login', '/register', '/', '/about', '/contact', '/help', '/privacy', '/terms', '/cookies', '/courses', '/search', '/categories', '/leaderboard', '/payment/callback', '/payment/success', '/payment/failed', '/events', '/verify-email', '/reset-password'];
             const currentPath = window.location.pathname;
-            const isPublic = publicPaths.some(p => currentPath === p || currentPath.startsWith('/courses/') || currentPath.startsWith('/instructors/') || currentPath.startsWith('/payment/') || currentPath.startsWith('/events/'));
-            if (!isPublic && currentPath !== '/login') {
-                // Preserve the page the user was on so they are returned here
-                // right after logging back in.
+            const isPublic = publicPaths.some(p => currentPath === p || currentPath.startsWith('/courses/') || currentPath.startsWith('/instructors/') || currentPath.startsWith('/payment/') || currentPath.startsWith('/events/') || currentPath.startsWith('/verify-certificate'));
+            if (!isPublic && currentPath !== '/login' && !window.__emareRedirectingToLogin) {
+                window.__emareRedirectingToLogin = true;
+                // Preserve the page the user was on so they are returned here right after logging back in.
                 window.location.href = `/login?redirect=${encodeURIComponent(currentPath)}`;
             }
         }
@@ -365,18 +393,23 @@ export const liveSessionService = {
     reserveSeat: (id) => API.post(`/live-sessions/${id}/reserve`),
     generateLink: (data) => API.post('/live-sessions/generate-link', data),
     getIntegrationStatus: () => API.get('/live-sessions/integrations/status'),
+    saveZoomPmi: (data) => API.put('/live-sessions/integrations/zoom-pmi', data),
     deleteSession: (id) => API.delete(`/live-sessions/${id}`),
     getSession: (id) => API.get(`/live-sessions/${id}`),
     updateSession: (id, data) => API.put(`/live-sessions/${id}`, data),
     getInstructorSessions: () => API.get('/live-sessions/instructor/sessions'),
     getInstructorRecordings: () => API.get('/live-sessions/instructor/recordings'),
+    getAllRecordings: (params) => API.get('/live-sessions/admin/recordings', { params }),
     getStudentUpcoming: () => API.get('/live-sessions/student/upcoming'),
     getStudentLive: () => API.get('/live-sessions/student/live'),
-    startSession: (id) => API.post(`/live-sessions/${id}/start`),
-    endSession: (id) => API.post(`/live-sessions/${id}/end`),
+    startSession: (id, data) => API.post(`/live-sessions/${id}/start`, data),
+    endSession: (id, data) => API.post(`/live-sessions/${id}/end`, data),
     joinSession: (id) => API.post(`/live-sessions/${id}/join`),
     startRecording: (id) => API.post(`/live-sessions/${id}/recording/start`),
     stopRecording: (id) => API.post(`/live-sessions/${id}/recording/stop`),
+    uploadRecordingChunk: (id, formData) => API.post(`/live-sessions/${id}/recording/chunk`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+    }),
     uploadRecording: (id, formData) => API.post(`/live-sessions/${id}/recording/upload`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
     }),
@@ -390,7 +423,18 @@ export const liveSessionService = {
     updateRecording: (id, data) => API.put(`/live-sessions/recordings/${id}`, data),
     publishRecording: (id) => API.post(`/live-sessions/recordings/${id}/publish`),
     unpublishRecording: (id) => API.post(`/live-sessions/recordings/${id}/unpublish`),
-    deleteRecording: (id) => API.delete(`/live-sessions/recordings/${id}`)
+    retryRecording: (id) => API.post(`/live-sessions/recordings/${id}/retry`),
+    deleteRecording: (id) => API.delete(`/live-sessions/recordings/${id}`),
+    getRecordingStreamUrl: (id) => {
+        const token = localStorage.getItem('elms_token');
+        const base = `${API_BASE_URL}/live-sessions/recordings/${id}/stream`;
+        return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+    },
+    getBeaconStopUrl: (id) => {
+        const token = localStorage.getItem('elms_token');
+        const base = `${API_BASE_URL}/live-sessions/${id}/recording/beacon-stop`;
+        return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+    }
 };
 
 // ── Learning Progress & Content Tracking API Calls ────────────────────────────

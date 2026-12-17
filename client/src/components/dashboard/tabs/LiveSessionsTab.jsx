@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
     RadioTower, Video, Film, Clock, CalendarDays, User,
-    BookOpen, Play, Tv, Eye, Wifi, WifiOff, RefreshCw, ExternalLink
+    BookOpen, Play, Tv, Wifi, RefreshCw
 } from 'lucide-react';
 import { liveSessionService } from '../../../services/api';
 import RecordingPlayerModal from '../../RecordingPlayerModal';
@@ -40,7 +39,6 @@ export default function LiveSessionsTab(dash) {
         styles,
     } = dash;
 
-    const navigate = useNavigate();
     const [recordings, setRecordings] = useState([]);
     const [recLoading, setRecLoading] = useState(true);
     const [section, setSection] = useState('sessions'); // 'sessions' | 'recordings'
@@ -83,11 +81,16 @@ export default function LiveSessionsTab(dash) {
     }, []);
 
     // ── Partition sessions ─────────────────────────────────
-    const now = new Date();
-    const liveSessions     = (allLiveSessions || []).filter(s => s.status === 'live');
-    const upcomingSessions = (allLiveSessions || []).filter(s => s.status === 'upcoming')
+    const nowMs = Date.now();
+    const effectiveStatus = (s) => {
+        if (s.status) return s.status;
+        const endMs = new Date(s.startTime).getTime() + (Number(s.durationMinutes) || 60) * 60000;
+        return endMs > nowMs ? 'upcoming' : 'ended';
+    };
+    const liveSessions     = (allLiveSessions || []).filter(s => effectiveStatus(s) === 'live');
+    const upcomingSessions = (allLiveSessions || []).filter(s => effectiveStatus(s) === 'upcoming')
                                 .sort((a, b) => new Date(a.startTime) - new Date(b.startTime));
-    const endedSessions    = (allLiveSessions || []).filter(s => s.status === 'ended' || s.status === 'cancelled')
+    const endedSessions    = (allLiveSessions || []).filter(s => effectiveStatus(s) === 'ended' || effectiveStatus(s) === 'cancelled')
                                 .sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
 
     // ── Join handler ───────────────────────────────────────
@@ -142,6 +145,9 @@ export default function LiveSessionsTab(dash) {
                                     <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#ef4444', animation: 'lsPulse 1.2s ease-in-out infinite' }} />
                                     LIVE NOW
                                 </span>
+                            )}
+                            {(isLiveCard || session.recordingStatus === 'recording') && (
+                                <RecordingStatusBadge status="recording" />
                             )}
                             {isUpcoming && (
                                 <span style={{ background: 'rgba(34,197,94,0.12)', color: '#4ade80', borderRadius: '20px', padding: '3px 10px', fontSize: '10px', fontWeight: '700' }}>
@@ -225,7 +231,8 @@ export default function LiveSessionsTab(dash) {
 
     // ── Recording card component ───────────────────────────
     const RecordingCard = ({ rec }) => {
-        const isReady = rec.status === 'ready' || rec.status === 'available' || !!rec.videoUrl;
+        const isReady = rec.status === 'published' || rec.status === 'ready' || rec.status === 'available' || Boolean(rec.videoUrl || rec.cloudUrl);
+        const isUploading = rec.status === 'uploading';
         const isProcessing = rec.status === 'processing';
         const isRecording = rec.status === 'recording';
 
@@ -240,7 +247,7 @@ export default function LiveSessionsTab(dash) {
                 <div style={{ flex: 1, minWidth: '200px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
                         <h3 style={{ color: c.text, fontSize: '15px', fontWeight: '800', margin: 0 }}>{rec.title}</h3>
-                        <RecordingStatusBadge status={rec.status || (rec.videoUrl ? 'ready' : 'processing')} />
+                        <RecordingStatusBadge status={rec.status || (rec.videoUrl ? 'published' : 'processing')} progress={rec.uploadProgress} isPublished={rec.isPublished} />
                     </div>
                     {rec.description && (
                         <p style={{ color: c.textMuted, fontSize: '13px', margin: '0 0 8px', lineHeight: 1.5 }}>{rec.description}</p>
@@ -278,17 +285,21 @@ export default function LiveSessionsTab(dash) {
                         >
                             <Play size={14} fill="#fff" /> Watch Recording
                         </button>
+                    ) : isUploading ? (
+                        <div style={{ background: 'rgba(59,130,246,0.12)', border: '1px solid rgba(59,130,246,0.35)', borderRadius: '8px', padding: '9px 16px', color: '#60a5fa', fontSize: '12px', fontWeight: '700' }}>
+                            Uploading{typeof rec.uploadProgress === 'number' ? ` ${rec.uploadProgress}%` : '...'}
+                        </div>
                     ) : isProcessing ? (
                         <div style={{ background: 'rgba(234,179,8,0.12)', border: '1px solid rgba(234,179,8,0.3)', borderRadius: '8px', padding: '9px 16px', color: '#facc15', fontSize: '12px', fontWeight: '700' }}>
-                            ⏳ Processing Video...
+                            Processing Video...
                         </div>
                     ) : isRecording ? (
                         <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '8px', padding: '9px 16px', color: '#f87171', fontSize: '12px', fontWeight: '700' }}>
-                            🔴 Class In Progress...
+                            Class Recording (REC)...
                         </div>
                     ) : (
                         <div style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '8px', padding: '9px 16px', color: '#f87171', fontSize: '12px', fontWeight: '700' }}>
-                            ✕ Recording Unavailable
+                            Recording Unavailable
                         </div>
                     )}
                 </div>
@@ -399,7 +410,7 @@ export default function LiveSessionsTab(dash) {
                         endedSessions.length === 0 ? (
                             <div style={styles.emptyContent || { textAlign: 'center', padding: '60px 20px' }}>
                                 <Tv size={44} color={c.textMuted} style={{ marginBottom: '14px' }} />
-                                <p style={{ color: c.textMuted }}>No past sessions found.</p>
+                                <p style={{ color: c.textMuted }}>No past session recordings available.</p>
                             </div>
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>

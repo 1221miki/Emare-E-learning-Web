@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTheme } from '../../context/ThemeContext';
 import { liveSessionService } from '../../services/api';
 import { X, Upload, Eye, Film, Loader, CheckCircle, AlertCircle, ExternalLink } from 'lucide-react';
@@ -19,6 +19,11 @@ import { X, Upload, Eye, Film, Loader, CheckCircle, AlertCircle, ExternalLink } 
 export default function RecordingManagementModal({ session, recording, onSuccess, onClose }) {
     const { colors: c } = useTheme();
     const isExisting = !!recording;
+    const targetSessionId =
+        session?._id ||
+        (typeof session === 'string' ? session : null) ||
+        recording?.liveSession?._id ||
+        (typeof recording?.liveSession === 'string' ? recording.liveSession : null);
 
     const [form, setForm] = useState({
         title: recording?.title || session?.title || '',
@@ -26,22 +31,47 @@ export default function RecordingManagementModal({ session, recording, onSuccess
         videoUrl: recording?.videoUrl || '',
     });
     const [file, setFile] = useState(null);
+    const [previewUrl, setPreviewUrl] = useState('');
     const [uploadMode, setUploadMode] = useState('file'); // 'file' | 'url'
     const [uploading, setUploading] = useState(false);
     const [msg, setMsg] = useState(null);
     const [progress, setProgress] = useState(0);
 
+    useEffect(() => {
+        if (!file) {
+            setPreviewUrl('');
+            return undefined;
+        }
+        const url = URL.createObjectURL(file);
+        setPreviewUrl(url);
+        return () => URL.revokeObjectURL(url);
+    }, [file]);
+
     const setF = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
     const handleUpload = async (e) => {
         e.preventDefault();
-        if (uploadMode === 'file' && !file) {
-            setMsg({ type: 'error', text: 'Please select a video file.' });
+        if (uploadMode === 'file' && !file && !isExisting) {
+            setMsg({ type: 'error', text: 'Please select a video file from your computer.' });
             return;
         }
-        if (uploadMode === 'url' && !form.videoUrl.trim()) {
-            setMsg({ type: 'error', text: 'Please enter a recording URL.' });
+        if (uploadMode === 'file' && file && !targetSessionId) {
+            setMsg({ type: 'error', text: 'Missing live session reference for this recording.' });
             return;
+        }
+        if (uploadMode === 'url') {
+            const rawUrl = form.videoUrl.trim();
+            if (!rawUrl) {
+                setMsg({ type: 'error', text: 'Please enter a recording URL.' });
+                return;
+            }
+            if (/^[a-zA-Z]:[\\/]|^\\\\/.test(rawUrl)) {
+                setMsg({
+                    type: 'error',
+                    text: 'Browsers cannot play C:\\ local disk paths directly. Use the "Upload File" tab to browse from your computer, OR copy the video into backend/uploads/videos/ and enter /api/local-storage/videos/<filename.mp4>.'
+                });
+                return;
+            }
         }
         if (!form.title.trim()) {
             setMsg({ type: 'error', text: 'Recording title is required.' });
@@ -53,31 +83,34 @@ export default function RecordingManagementModal({ session, recording, onSuccess
         setProgress(0);
 
         try {
-            if (uploadMode === 'file' && file && session) {
+            if (uploadMode === 'file' && file && targetSessionId) {
                 // Upload file via multipart
                 const fd = new FormData();
                 fd.append('recording', file);
                 fd.append('title', form.title);
                 fd.append('description', form.description);
 
-                // Fake progress for UX
+                // Smooth upload indicator while uploading to server/cloud
                 const progressInterval = setInterval(() => {
                     setProgress(prev => Math.min(prev + 8, 88));
                 }, 400);
 
-                await liveSessionService.uploadRecording(session._id, fd);
-                clearInterval(progressInterval);
+                try {
+                    await liveSessionService.uploadRecording(targetSessionId, fd);
+                } finally {
+                    clearInterval(progressInterval);
+                }
                 setProgress(100);
-                setMsg({ type: 'success', text: 'Recording uploaded successfully!' });
+                setMsg({ type: 'success', text: 'Recording uploaded and published successfully!' });
             } else if (uploadMode === 'url' && form.videoUrl.trim() && isExisting) {
                 // Update existing recording with URL
                 await liveSessionService.updateRecording(recording._id, {
                     title: form.title,
                     description: form.description,
-                    videoUrl: form.videoUrl,
+                    videoUrl: form.videoUrl.trim(),
                 });
                 setMsg({ type: 'success', text: 'Recording updated.' });
-            } else if (isExisting && !file && !form.videoUrl.trim()) {
+            } else if (isExisting && !file) {
                 // Update existing recording metadata only
                 await liveSessionService.updateRecording(recording._id, {
                     title: form.title,
@@ -86,7 +119,7 @@ export default function RecordingManagementModal({ session, recording, onSuccess
                 setMsg({ type: 'success', text: 'Recording updated.' });
             }
 
-            setTimeout(() => onSuccess(), 1200);
+            setTimeout(() => onSuccess(), 1000);
         } catch (err) {
             setMsg({ type: 'error', text: err.response?.data?.message || 'Upload failed. Please try again.' });
             setProgress(0);
@@ -191,18 +224,42 @@ export default function RecordingManagementModal({ session, recording, onSuccess
                     {/* File upload */}
                     {uploadMode === 'file' && (
                         <div>
-                            <label style={lbl}>Recording File (MP4, MOV, WebM)</label>
-                            <input type="file" accept="video/*" onChange={e => setFile(e.target.files[0] || null)}
+                            {isExisting && recording?.status === 'failed' && !recording?.videoUrl && !recording?.cloudUrl && (
+                                <div style={{ background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', color: '#fbbf24', padding: '10px 12px', borderRadius: '8px', fontSize: '12px', marginBottom: '12px', lineHeight: 1.45 }}>
+                                    <strong>Why isn&apos;t this recording in Downloads?</strong> Live recordings upload directly to the server instead of saving to Windows folders. Because this earlier attempt failed, choose any video file below to attach it, or delete this row and record a new live session.
+                                </div>
+                            )}
+                            <label style={lbl}>Upload Video File from Your Computer (MP4, WebM, MOV, AVI, MKV — up to 500 MB)</label>
+                            <input type="file" accept="video/*,.mp4,.webm,.mov,.avi,.mkv,.ogv" onChange={e => setFile(e.target.files[0] || null)}
                                 style={{ ...inp, padding: '8px', cursor: 'pointer' }} />
-                            {file && <p style={{ color: '#4ade80', fontSize: '12px', marginTop: '4px' }}>✓ {file.name} ({(file.size / 1024 / 1024).toFixed(1)} MB)</p>}
+                            {file ? (
+                                <div style={{ marginTop: '8px' }}>
+                                    <p style={{ color: '#4ade80', fontSize: '12px', margin: '0 0 6px' }}>✓ Selected: {file.name} ({(file.size / 1024 / 1024).toFixed(1)} MB)</p>
+                                    {previewUrl && (
+                                        <video
+                                            src={previewUrl}
+                                            controls
+                                            preload="metadata"
+                                            style={{ width: '100%', maxHeight: '180px', borderRadius: '8px', background: '#000' }}
+                                        />
+                                    )}
+                                </div>
+                            ) : (
+                                <p style={{ color: c.textMuted, fontSize: '11px', marginTop: '6px', lineHeight: 1.45 }}>
+                                    Pick a video from your folders (e.g. <code>Downloads</code> or <code>Videos</code>). A preview will appear here before uploading so you can confirm it&apos;s the right video.
+                                </p>
+                            )}
                         </div>
                     )}
 
                     {/* URL input */}
                     {uploadMode === 'url' && (
                         <div>
-                            <label style={lbl}>Recording URL (YouTube, Vimeo, or local file)</label>
-                            <input style={inp} value={form.videoUrl} onChange={e => setF('videoUrl', e.target.value)} placeholder="https://www.youtube.com/watch?v=..." />
+                            <label style={lbl}>Recording URL (YouTube, Vimeo, or Local Server Video URL)</label>
+                            <input style={inp} value={form.videoUrl} onChange={e => setF('videoUrl', e.target.value)} placeholder="/api/local-storage/videos/my-recording.mp4" />
+                            <p style={{ color: c.textMuted, fontSize: '11px', marginTop: '6px', lineHeight: 1.45 }}>
+                                For local server files, copy the video into <code>backend/uploads/videos/</code> and enter <code>/api/local-storage/videos/&lt;filename&gt;.mp4</code>. To pick a file directly from your PC, use the <strong>Upload File</strong> tab.
+                            </p>
                         </div>
                     )}
 
@@ -238,27 +295,33 @@ export default function RecordingManagementModal({ session, recording, onSuccess
                         </button>
 
                         {/* Save / upload */}
-                        {(!isExisting || (isExisting && recording?.status !== 'available')) && (
+                        {((uploadMode === 'file' && file) || !isExisting) && (
                             <button onClick={handleUpload} disabled={uploading}
                                 style={{ background: 'linear-gradient(135deg,#16a34a,#15803d)', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px 20px', fontWeight: '800', cursor: uploading ? 'wait' : 'pointer', opacity: uploading ? 0.7 : 1, fontSize: '13px', display: 'flex', alignItems: 'center', gap: '7px' }}>
                                 {uploading ? <Loader size={14} style={{ animation: 'spin .8s linear infinite' }} /> : <Upload size={14} />}
-                                {uploading ? 'Uploading…' : isExisting ? 'Save Changes' : 'Upload & Publish Recording'}
+                                {uploading ? 'Uploading…' : 'Upload & Publish Recording'}
                             </button>
                         )}
 
-                        {/* Unpublish only (publishing happens automatically on upload / session end) */}
-                        {isExisting && recording?.status === 'available' && recording?.isPublished && (
+                        {/* Publish / Unpublish toggle */}
+                        {isExisting && Boolean(recording?.videoUrl || recording?.cloudUrl) && recording?.isPublished && (
                             <button onClick={handleUnpublish} disabled={uploading}
                                 style={{ background: 'rgba(245,158,11,0.12)', color: '#f59e0b', border: '1px solid rgba(245,158,11,0.3)', borderRadius: '8px', padding: '10px 20px', fontWeight: '700', cursor: uploading ? 'wait' : 'pointer', fontSize: '13px' }}>
                                 Unpublish
                             </button>
                         )}
+                        {isExisting && Boolean(recording?.videoUrl || recording?.cloudUrl) && !recording?.isPublished && (
+                            <button onClick={handlePublish} disabled={uploading}
+                                style={{ background: 'rgba(34,197,94,0.14)', color: '#4ade80', border: '1px solid rgba(34,197,94,0.35)', borderRadius: '8px', padding: '10px 20px', fontWeight: '700', cursor: uploading ? 'wait' : 'pointer', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <Eye size={14} /> Publish
+                            </button>
+                        )}
 
-                        {/* Edit & save existing */}
-                        {isExisting && (
+                        {/* Edit & save existing metadata/URL when no local file is queued */}
+                        {isExisting && !(uploadMode === 'file' && file) && (
                             <button onClick={handleUpload} disabled={uploading}
                                 style={{ background: 'rgba(99,102,241,0.12)', color: '#a5b4fc', border: '1px solid rgba(99,102,241,0.3)', borderRadius: '8px', padding: '10px 20px', fontWeight: '700', cursor: uploading ? 'wait' : 'pointer', fontSize: '13px' }}>
-                                Save Edits
+                                {uploading ? 'Saving…' : 'Save Edits'}
                             </button>
                         )}
                     </div>

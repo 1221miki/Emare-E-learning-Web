@@ -1,65 +1,102 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
-/**
- * protect - Verifies JWT from HTTP-Only cookie and hydrates req.user
- */
-const protect = async (req, res, next) => {
-    let token;
+const extractBearer = (req) => {
+    const authHeader = req.headers && req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const raw = authHeader.slice(7).trim();
+    if (!raw || raw === 'null' || raw === 'undefined') return null;
+    return raw;
+};
 
-    // Read token from HTTP-only cookie (primary) or Authorization header (fallback)
-    if (req.cookies && req.cookies.token) {
-        token = req.cookies.token;
-    } else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-        token = req.headers.authorization.split(' ')[1];
+const extractCookie = (req) => {
+    const raw = req.cookies && req.cookies.token;
+    if (!raw || raw === 'expired' || raw === 'null' || raw === 'undefined') return null;
+    return raw;
+};
+
+const verifyTokenToUser = async (token) => {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findById(decoded.id).select('-securedPassword');
+    if (!user) return { error: { status: 401, message: 'User no longer exists.' } };
+    if (!user.isActive) return { error: { status: 401, message: 'Your account has been deactivated. Contact admin.' } };
+
+    if (user.isSuspended) {
+        user.suspendedStatus = {
+            isSuspended: true,
+            reason: user.suspensionReason,
+            suspensionDate: user.suspensionDate,
+            suspensionEndDate: user.suspensionEndDate
+        };
     }
 
-    if (!token) {
+    return { user, decoded };
+};
+
+const maybeRefreshSlidingToken = (user, decoded, res) => {
+    try {
+        if (!decoded?.exp || !res?.setHeader) return;
+        const msRemaining = decoded.exp * 1000 - Date.now();
+        // Refresh silently when less than 3 days remain on the JWT
+        if (msRemaining > 0 && msRemaining < 3 * 24 * 60 * 60 * 1000) {
+            const freshToken = jwt.sign(
+                { id: user._id, lastLogin: user.lastLoginTimestamp ? user.lastLoginTimestamp.getTime() : Date.now() },
+                process.env.JWT_SECRET,
+                { expiresIn: process.env.JWT_EXPIRE || '7d' }
+            );
+            res.setHeader('X-Refreshed-Token', freshToken);
+            const isProd = process.env.NODE_ENV === 'production';
+            res.cookie('token', freshToken, {
+                httpOnly: true,
+                path: '/',
+                secure: isProd,
+                sameSite: isProd ? 'None' : 'lax',
+                maxAge: 7 * 24 * 60 * 60 * 1000
+            });
+        }
+    } catch {
+        // Non-fatal
+    }
+};
+
+/**
+ * protect - Verifies JWT from Authorization Bearer header or HTTP-Only cookie and hydrates req.user.
+ * Checks Bearer header first so a fresh login token is never shadowed by a stale/expired cookie.
+ */
+const protect = async (req, res, next) => {
+    const bearerToken = extractBearer(req);
+    const cookieToken = extractCookie(req);
+    const candidates = [bearerToken, cookieToken].filter((t, i, arr) => t && arr.indexOf(t) === i);
+
+    if (candidates.length === 0) {
         return res.status(401).json({
             success: false,
             message: 'Not authorized to access this resource. Please log in.'
         });
     }
 
-    try {
-        // Verify JWT signature and decode payload
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    let lastError = { status: 401, message: 'Session expired or token invalid. Please log in again.' };
 
-        // Hydrate request object with full user data (minus password)
-        req.user = await User.findById(decoded.id).select('-securedPassword');
-
-        if (!req.user) {
-            return res.status(401).json({ success: false, message: 'User no longer exists.' });
-        }
-
-        if (!req.user.isActive) {
-            return res.status(401).json({ success: false, message: 'Your account has been deactivated. Contact admin.' });
-        }
-
-        // Allow suspended users to log in but flag them in request
-        if (req.user.isSuspended) {
-            req.user.suspendedStatus = {
-                isSuspended: true,
-                reason: req.user.suspensionReason,
-                suspensionDate: req.user.suspensionDate,
-                suspensionEndDate: req.user.suspensionEndDate
-            };
-        }
-
-        // Validate that token matches the latest login session
-        if (decoded.lastLogin && req.user.lastLoginTimestamp) {
-            const tokenTime = new Date(decoded.lastLogin).getTime();
-            const userTime = new Date(req.user.lastLoginTimestamp).getTime();
-            // If database has a newer login timestamp, reject the request (allow 1s tolerance for saves)
-            if (userTime - tokenTime > 1000) {
-                return res.status(401).json({ success: false, message: 'Your session has been invalidated by a newer login.' });
+    for (const token of candidates) {
+        try {
+            const result = await verifyTokenToUser(token);
+            if (result.user) {
+                req.user = result.user;
+                maybeRefreshSlidingToken(result.user, result.decoded, res);
+                return next();
             }
+            if (result.error) {
+                lastError = result.error;
+            }
+        } catch {
+            // Try next candidate token if another source (e.g. cookie vs Bearer) exists
         }
-
-        next();
-    } catch (err) {
-        return res.status(401).json({ success: false, message: 'Session expired or token invalid. Please log in again.' });
     }
+
+    return res.status(lastError.status || 401).json({
+        success: false,
+        message: lastError.message || 'Session expired or token invalid. Please log in again.'
+    });
 };
 
 /**
@@ -92,25 +129,23 @@ const denySuspendedActions = (req, res, next) => {
  * optionalProtect - Optionally verifies JWT and hydrates req.user if token is present
  */
 const optionalProtect = async (req, res, next) => {
-    let token;
+    const bearerToken = extractBearer(req);
+    const cookieToken = extractCookie(req);
+    const candidates = [bearerToken, cookieToken].filter((t, i, arr) => t && arr.indexOf(t) === i);
 
-    if (req.cookies && req.cookies.token) {
-        token = req.cookies.token;
-    } else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-        token = req.headers.authorization.split(' ')[1];
+    for (const token of candidates) {
+        try {
+            const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            const user = await User.findById(decoded.id).select('-securedPassword');
+            if (user && user.isActive) {
+                req.user = user;
+                break;
+            }
+        } catch {
+            // Try next candidate or continue as guest
+        }
     }
-
-    if (!token) {
-        return next();
-    }
-
-    try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        req.user = await User.findById(decoded.id).select('-securedPassword');
-        next();
-    } catch (err) {
-        next(); // Ignore errors, proceed as guest
-    }
+    next();
 };
 
 module.exports = { protect, authorizeRoles, denySuspendedActions, optionalProtect };

@@ -30,9 +30,11 @@ export default function LandingPage() {
     const [reservingId, setReservingId] = useState(null);
     const [homeContent, setHomeContent] = useState(null);
     const [cmsFaqs, setCmsFaqs] = useState([
-        { q: 'How do I enroll in a course?', a: 'Create an account, browse our catalog, and click "Enroll Now".' },
-        { q: 'Are there free courses available?', a: 'Yes! We offer several free courses across various categories.' },
-        { q: 'Do I receive a certificate?', a: 'Absolutely. Upon successful completion, you receive a digital certificate.' }
+        { q: 'How do I enroll in a course?', a: 'Create an account, browse our catalog, and click "Enroll Now" to begin learning immediately.' },
+        { q: 'Are there free courses available?', a: 'Yes! We offer several free courses across various technical categories.' },
+        { q: 'Do I receive a certificate?', a: 'Absolutely. Upon successful completion, you receive a verifiable digital certificate.' },
+        { q: 'Can I watch recorded live classes later?', a: 'Yes! Live classes are recorded automatically and published in the Recorded Live Classes section of your enrolled course.' },
+        { q: 'How do discount coupons work?', a: 'Subscribe with your email below to receive a 10% discount coupon code valid for 30 days on any paid course.' }
     ]);
     const [activeBanners, setActiveBanners] = useState([]);
     const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -53,8 +55,17 @@ export default function LandingPage() {
         contentService.getPage('faq').then(res => {
             const items = res.data?.data?.content?.items;
             if (isMounted && Array.isArray(items) && items.length > 0) {
-                const published = items.filter(i => i.isPublished !== false).map(i => ({ q: i.question, a: i.answer }));
-                if (published.length > 0) setCmsFaqs(published);
+                const published = items
+                    .filter(i => i.isPublished !== false && i.question && i.answer)
+                    .map(i => ({ q: i.question, a: i.answer }));
+                if (published.length > 0) {
+                    setCmsFaqs(prev => {
+                        if (published.length >= 3) return published;
+                        const existingKeys = new Set(published.map(p => p.q.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)));
+                        const extras = prev.filter(p => !existingKeys.has(p.q.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)));
+                        return [...published, ...extras];
+                    });
+                }
             }
         }).catch(() => {});
 
@@ -173,6 +184,7 @@ export default function LandingPage() {
     const [subMessage, setSubMessage] = useState('');
     const [subError, setSubError] = useState('');
     const [subExpiresAt, setSubExpiresAt] = useState(null);
+    const [subDetails, setSubDetails] = useState({ email: '', status: 'active', couponUsed: false });
 
     // Email-check form (anonymous path)
     const [checkEmail, setCheckEmail] = useState('');
@@ -192,6 +204,11 @@ export default function LandingPage() {
                 if (data?.isSubscribed) {
                     // Authenticated user OR auth-email matched → subscribed
                     setSubExpiresAt(data.expiresAt || null);
+                    setSubDetails({
+                        email: data.email || '',
+                        status: data.status || 'active',
+                        couponUsed: Boolean(data.couponUsed)
+                    });
                     setSubPhase('subscribed');
                 } else if (data?.requiresEmail) {
                     // Anonymous visitor: backend can't identify them cross-browser
@@ -240,6 +257,11 @@ export default function LandingPage() {
             const data = res.data;
             if (data?.isSubscribed) {
                 setSubExpiresAt(data.expiresAt || null);
+                setSubDetails({
+                    email: data.email || email,
+                    status: data.status || 'active',
+                    couponUsed: Boolean(data.couponUsed)
+                });
                 setSubPhase('subscribed');
                 setSubMessage('Your email is already subscribed. Check your inbox for the coupon code!');
             } else {
@@ -270,6 +292,7 @@ export default function LandingPage() {
         try {
             const res = await subscriptionService.subscribeForDiscount(email);
             setSubExpiresAt(res.data?.expiresAt || null);
+            setSubDetails({ email, status: 'active', couponUsed: false });
             setSubMessage(res.data?.message || 'Your coupon has been sent to your email!');
             setSubPhase('subscribed');
             setSubEmail('');
@@ -1164,27 +1187,30 @@ export default function LandingPage() {
             )}
 
             {/* 18. Frequently Asked Questions */}
-            <section className="emare-section" style={{ ...p.section, background: colors.bgCard }}>
-                <div style={p.sectionHeader}>
-                    <span style={p.sectionBadge}>Support</span>
-                    <h2 style={p.sectionTitle}>Frequently Asked Questions</h2>
-                </div>
-                <div style={p.faqContainer}>
-                    {cmsFaqs.map((faq, i) => (
-                        <div key={i} style={p.faqItem} onClick={() => setActiveFaq(activeFaq === i ? null : i)}>
-                            <div style={p.faqQuestion}>
-                                <span>{faq.q}</span>
-                                <span style={{ color: colors.primary, fontSize: '20px', fontWeight: '700' }}>{activeFaq === i ? '−' : '+'}</span>
+            <section className="emare-section" style={{ width: '100%', padding: '64px 5%', background: colors.bgCard }}>
+                <div style={{ maxWidth: '1400px', margin: '0 auto' }}>
+                    <div style={{ ...p.sectionHeader, marginBottom: '36px' }}>
+                        <span style={p.sectionBadge}>Support</span>
+                        <h2 style={p.sectionTitle}>Frequently Asked Questions</h2>
+                        <p style={p.sectionSubtitle}>Everything you need to know about enrolling, courses, certificates, and live classes</p>
+                    </div>
+                    <div style={p.faqContainer}>
+                        {cmsFaqs.map((faq, i) => (
+                            <div key={i} style={p.faqItem} onClick={() => setActiveFaq(activeFaq === i ? null : i)}>
+                                <div style={p.faqQuestion}>
+                                    <span>{faq.q}</span>
+                                    <span style={{ color: colors.primary, fontSize: '20px', fontWeight: '700' }}>{activeFaq === i ? '−' : '+'}</span>
+                                </div>
+                                {activeFaq === i && <p style={p.faqAnswer}>{faq.a}</p>}
                             </div>
-                            {activeFaq === i && <p style={p.faqAnswer}>{faq.a}</p>}
-                        </div>
-                    ))}
+                        ))}
+                    </div>
                 </div>
             </section>
 
             {/* 19. Discount Subscription */}
             <section className="emare-subscribe" style={{
-                padding: '72px 5%',
+                padding: '64px 5%',
                 background: theme === 'dark'
                     ? 'linear-gradient(135deg, rgba(22,163,74,0.15) 0%, rgba(21,128,61,0.15) 100%)'
                     : 'linear-gradient(135deg, #f0fdf4 0%, #f5f3ff 100%)',
@@ -1198,27 +1224,44 @@ export default function LandingPage() {
                 <div style={{ position: 'absolute', top: '-60px', left: '-60px', width: '240px', height: '240px', background: 'radial-gradient(circle, rgba(34,197,94,0.12), transparent 70%)', borderRadius: '50%', pointerEvents: 'none' }} />
                 <div style={{ position: 'absolute', bottom: '-60px', right: '-60px', width: '240px', height: '240px', background: 'radial-gradient(circle, rgba(34,197,94,0.12), transparent 70%)', borderRadius: '50%', pointerEvents: 'none' }} />
 
-                <div style={{ position: 'relative', maxWidth: '600px', margin: '0 auto' }}>
+                <div style={{ position: 'relative', maxWidth: '640px', margin: '0 auto' }}>
 
-                    {/* ── PHASE: subscribed ── shown regardless of browser */}
+                    {/* ── PHASE: subscribed ── shown with complete status details */}
                     {subPhase === 'subscribed' && (
                         <>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: theme === 'dark' ? 'rgba(16,185,129,0.2)' : '#d1fae5', color: theme === 'dark' ? '#34d399' : '#065f46', borderRadius: '100px', padding: '6px 16px', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '20px' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: theme === 'dark' ? 'rgba(16,185,129,0.2)' : '#d1fae5', color: theme === 'dark' ? '#34d399' : '#065f46', borderRadius: '100px', padding: '6px 16px', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '16px' }}>
                                 ✅ Subscribed
                             </div>
-                            <div style={{ background: theme === 'dark' ? 'rgba(16,185,129,0.12)' : '#f0fdf4', border: `1.5px solid ${theme === 'dark' ? 'rgba(16,185,129,0.35)' : '#86efac'}`, borderRadius: '16px', padding: '32px 28px' }}>
-                                <div style={{ fontSize: '44px', marginBottom: '14px' }}>🎉</div>
-                                <h4 style={{ color: theme === 'dark' ? '#34d399' : '#065f46', fontSize: '20px', fontWeight: '800', margin: '0 0 12px' }}>
-                                    You're subscribed!
+                            <div style={{ background: theme === 'dark' ? 'rgba(16,185,129,0.12)' : '#ffffff', border: `1.5px solid ${theme === 'dark' ? 'rgba(16,185,129,0.35)' : '#86efac'}`, borderRadius: '16px', padding: '24px 24px', boxShadow: colors.shadowSm }}>
+                                <div style={{ fontSize: '36px', marginBottom: '10px' }}>🎉</div>
+                                <h4 style={{ color: theme === 'dark' ? '#34d399' : '#065f46', fontSize: '20px', fontWeight: '800', margin: '0 0 8px' }}>
+                                    You're subscribed for 10% Off!
                                 </h4>
-                                <p style={{ color: theme === 'dark' ? '#6ee7b7' : '#047857', fontSize: '14px', margin: '0 0 10px', lineHeight: 1.65 }}>
-                                    {subMessage || 'Your discount coupon code has been sent to your email.'}
+                                <p style={{ color: theme === 'dark' ? '#a7f3d0' : '#047857', fontSize: '14px', margin: '0 0 14px', lineHeight: 1.6 }}>
+                                    {subMessage || 'Your exclusive 10% discount coupon code has been delivered to your email inbox.'}
                                 </p>
-                                {subExpiresAt && (
-                                    <p style={{ color: theme === 'dark' ? '#9ca3af' : '#6b7280', fontSize: '12px', margin: 0 }}>
-                                        Coupon expires: {new Date(subExpiresAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}
-                                    </p>
-                                )}
+                                <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '8px', marginBottom: '14px' }}>
+                                    {subDetails.email && (
+                                        <span style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.08)' : '#f0fdf4', border: `1px solid ${colors.border}`, borderRadius: '999px', padding: '5px 12px', fontSize: '12px', fontWeight: '600', color: colors.text }}>
+                                            📧 {subDetails.email}
+                                        </span>
+                                    )}
+                                    <span style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.08)' : '#f0fdf4', border: `1px solid ${colors.border}`, borderRadius: '999px', padding: '5px 12px', fontSize: '12px', fontWeight: '600', color: colors.text }}>
+                                        🏷️ {subDetails.couponUsed ? 'Coupon Used' : subDetails.status === 'expired' ? 'Expired' : 'Coupon Active'}
+                                    </span>
+                                    {subExpiresAt && (
+                                        <span style={{ background: theme === 'dark' ? 'rgba(255,255,255,0.08)' : '#f0fdf4', border: `1px solid ${colors.border}`, borderRadius: '999px', padding: '5px 12px', fontSize: '12px', fontWeight: '600', color: colors.textMuted }}>
+                                            📅 Expires {new Date(subExpiresAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}
+                                        </span>
+                                    )}
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => { setSubError(''); setCheckError(''); setSubPhase('email_check'); }}
+                                    style={{ background: 'transparent', border: `1px solid ${colors.border}`, color: colors.textMuted, borderRadius: '8px', padding: '7px 14px', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                                >
+                                    Check or subscribe another email
+                                </button>
                             </div>
                         </>
                     )}

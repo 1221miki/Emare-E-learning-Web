@@ -132,6 +132,26 @@ export const offRecordingDeleted = (callback) => {
     if (socket) socket.off('recordingDeleted', callback);
 };
 
+export const onRecordingStatusChanged = (callback) => {
+    if (socket) socket.on('recordingStatusChanged', callback);
+};
+
+export const offRecordingStatusChanged = (callback) => {
+    if (socket) socket.off('recordingStatusChanged', callback);
+};
+
+export const onRecordingProgress = (callback) => {
+    if (socket) socket.on('recordingProgress', callback);
+};
+
+export const offRecordingProgress = (callback) => {
+    if (socket) socket.off('recordingProgress', callback);
+};
+
+export const emitRecordingHeartbeat = () => {
+    if (socket?.connected) socket.emit('recordingHeartbeat');
+};
+
 export const removeAllLiveSessionListeners = () => {
     if (socket) {
         socket.off('liveSessionCreated');
@@ -142,6 +162,8 @@ export const removeAllLiveSessionListeners = () => {
         socket.off('recordingPublished');
         socket.off('recordingUnpublished');
         socket.off('recordingDeleted');
+        socket.off('recordingStatusChanged');
+        socket.off('recordingProgress');
     }
 };
 

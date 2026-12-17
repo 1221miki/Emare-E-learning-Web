@@ -70,11 +70,12 @@ const LiveSessionSchema = new mongoose.Schema({
     },
     recordingStatus: {
         type: String,
-        enum: ['not_started', 'recording', 'processing', 'ready', 'failed', 'available'],
+        enum: ['not_started', 'recording', 'processing', 'uploading', 'published', 'ready', 'failed', 'available'],
         default: 'not_started'
     },
     recording: {
         recordingId: { type: mongoose.Schema.Types.ObjectId, ref: 'LiveRecording', default: null },
+        recordingCode: { type: String, default: '' },
         recordingUrl: { type: String, default: '' },
         thumbnailUrl: { type: String, default: '' },
         fileName: { type: String, default: '' },
@@ -83,7 +84,8 @@ const LiveSessionSchema = new mongoose.Schema({
         recordingStartTime: { type: Date, default: null },
         recordingEndTime: { type: Date, default: null },
         storageProvider: { type: String, default: '' },
-        uploadStatus: { type: String, enum: ['pending', 'uploading', 'completed', 'failed'], default: 'pending' }
+        uploadStatus: { type: String, enum: ['pending', 'uploading', 'completed', 'failed'], default: 'pending' },
+        uploadProgress: { type: Number, default: 0 }
     },
     attendance: [{
         userRef: {

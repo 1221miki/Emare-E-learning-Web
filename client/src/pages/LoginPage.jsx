@@ -55,14 +55,32 @@ export default function LoginPage() {
     };
 
     const handleRedirect = (user) => {
+        const defaultDashboard = user.assignedRole === 'Admin'
+            ? '/admin/dashboard'
+            : user.assignedRole === 'Instructor'
+                ? '/instructor/dashboard'
+                : '/student/dashboard';
+
         const redirectTarget = searchParams.get('redirect');
-        if (redirectTarget && redirectTarget.startsWith('/') && !redirectTarget.startsWith('//')) {
-            navigate(redirectTarget);
-            return;
+        if (
+            redirectTarget &&
+            redirectTarget.startsWith('/') &&
+            !redirectTarget.startsWith('//') &&
+            !redirectTarget.startsWith('/login') &&
+            !redirectTarget.startsWith('/register') &&
+            !redirectTarget.startsWith('/verify-email') &&
+            !redirectTarget.startsWith('/unauthorized')
+        ) {
+            const roleCompatible =
+                user.assignedRole === 'Admin' ||
+                (user.assignedRole === 'Instructor' && !redirectTarget.startsWith('/admin') && !redirectTarget.startsWith('/student')) ||
+                (user.assignedRole === 'Student' && !redirectTarget.startsWith('/admin') && !redirectTarget.startsWith('/instructor'));
+            if (roleCompatible) {
+                navigate(redirectTarget, { replace: true });
+                return;
+            }
         }
-        if (user.assignedRole === 'Admin') navigate('/admin/dashboard');
-        else if (user.assignedRole === 'Instructor') navigate('/instructor/dashboard');
-        else navigate('/student/dashboard');
+        navigate(defaultDashboard, { replace: true });
     };
 
     const handleSubmit = async (e) => {

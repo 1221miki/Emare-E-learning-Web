@@ -110,6 +110,14 @@ const errorHandler = (err, req, res, next) => {
         message = 'Your session has expired. Please log in again.';
     }
 
+    // ── 7b. Multer upload errors → 400 / 413 ─────────────────────────────
+    if (err.name === 'MulterError') {
+        statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        message = err.code === 'LIMIT_FILE_SIZE'
+            ? 'Uploaded file exceeds the maximum allowed size limit.'
+            : (err.message || 'File upload failed.');
+    }
+
     // ── 8. Plain error with an explicit 4xx statusCode (err.statusCode = 400; next(err)) ──
     if (statusCode === 500 && Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 500) {
         statusCode = err.statusCode;

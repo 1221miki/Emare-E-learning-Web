@@ -30,7 +30,7 @@ export default function CourseLiveSessions({ sessions = [], colors }) {
                 if (isMeetingUrl(link)) {
                     window.open(link, '_blank', 'noopener,noreferrer');
                 } else {
-                    setActiveMeeting(link);
+                    setActiveMeeting({ url: link, session });
                 }
             }
         } catch {
@@ -38,7 +38,7 @@ export default function CourseLiveSessions({ sessions = [], colors }) {
                 if (isMeetingUrl(session.meetingLink)) {
                     window.open(session.meetingLink, '_blank', 'noopener,noreferrer');
                 } else {
-                    setActiveMeeting(session.meetingLink);
+                    setActiveMeeting({ url: session.meetingLink, session });
                 }
             }
         }
@@ -81,6 +81,11 @@ export default function CourseLiveSessions({ sessions = [], colors }) {
                                         <span style={{ background: 'rgba(239,68,68,0.15)', color: '#ef4444', borderRadius: '20px', padding: '2px 9px', fontSize: '10px', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                             <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#ef4444', animation: 'clsPulse 1.2s ease-in-out infinite' }} />
                                             LIVE NOW
+                                        </span>
+                                    )}
+                                    {(isLive || session.recordingStatus === 'recording') && (
+                                        <span style={{ background: 'rgba(239,68,68,0.18)', color: '#f87171', border: '1px solid rgba(239,68,68,0.4)', borderRadius: '20px', padding: '2px 8px', fontSize: '10px', fontWeight: '800' }}>
+                                            ● REC
                                         </span>
                                     )}
                                     <span style={{ color: c.text, fontSize: '15px', fontWeight: '700' }}>{session.title}</span>
@@ -147,7 +152,9 @@ export default function CourseLiveSessions({ sessions = [], colors }) {
             {/* Jitsi Meeting Modal */}
             {activeMeeting && (
                 <JitsiMeetingModal
-                    meetingUrl={activeMeeting}
+                    meetingUrl={typeof activeMeeting === 'string' ? activeMeeting : activeMeeting.url}
+                    session={typeof activeMeeting === 'object' ? activeMeeting.session : null}
+                    isInstructor={false}
                     onClose={() => setActiveMeeting(null)}
                 />
             )}

@@ -43,7 +43,9 @@ const isVideoFile = (url = '') =>
     /\.(mp4|webm|mov|avi|mkv|ogv)(\?|$)/i.test(url) ||
     url.includes('/video/upload/') ||
     url.includes('cloudinary.com') ||
-    url.includes('/uploads/recordings/');
+    url.includes('/uploads/recordings/') ||
+    url.includes('/api/live-sessions/recordings/') ||
+    url.includes('/api/local-storage/');
 
 export default function RecordingPlayerModal({ recording: initialRecording, onClose }) {
     const { user } = useAuth();
@@ -72,8 +74,10 @@ export default function RecordingPlayerModal({ recording: initialRecording, onCl
     const [saveError, setSaveError] = useState(null);
 
     const recording = currentRec || {};
-    const rawVideoUrl = recording.videoUrl || recording.liveSession?.meetingLink || recording.meetingLink || '';
-    const videoUrl = rawVideoUrl;
+    const rawVideoUrl = recording.videoUrl || recording.cloudUrl || '';
+    const videoUrl = (rawVideoUrl.startsWith('/api/live-sessions/recordings/') && rawVideoUrl.includes('/stream') && recording._id)
+        ? liveSessionService.getRecordingStreamUrl(recording._id)
+        : rawVideoUrl;
     const embedSrc = getNormalizedEmbedUrl(videoUrl);
 
     const useEmbed        = isEmbedUrl(videoUrl);

@@ -14,6 +14,7 @@ import CourseCreationWizard from '../instructor/CourseCreationWizard';
 import AdminContactMessages from './AdminContactMessages';
 import { DevelopersPanel } from '../AdminDevelopers';
 import AdminProfilePanel from '../../components/admin/AdminProfilePanel';
+import AdminRecordingsPanel from '../../components/admin/AdminRecordingsPanel';
 import { categoryMatchesCourse } from '../../utils/categoryMatching';
 
 const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
@@ -175,7 +176,7 @@ export default function AdminDashboard() {
     // Tabs that still have a panel in this dashboard. Removed modules
     // (content & moderation, assessments & certs, reports & exports) are
     // intentionally absent — anyone landing on them falls back to Overview.
-    const VALID_TABS = ['overview', 'users', 'security', 'courses', 'course_builder', 'analytics', 'finances', 'cms', 'audit', 'contact-messages', 'developers', 'calendar', 'system', 'profile'];
+    const VALID_TABS = ['overview', 'users', 'security', 'courses', 'course_builder', 'recordings', 'analytics', 'finances', 'cms', 'audit', 'contact-messages', 'developers', 'calendar', 'system', 'profile'];
     const sanitizeTab = (tab) => VALID_TABS.includes(tab) ? tab : 'overview';
     const [activeTab, setActiveTab] = useState(() => sanitizeTab(location.state?.activeTab) || 'overview');
     const [userSubTab, setUserSubTab] = useState('accounts');
@@ -7518,6 +7519,7 @@ const resetCalendarForm = () => {
         { key: 'users', label: t('nav_admin_users') || 'User Management', icon: <Users size={20} aria-hidden="true" /> },
         { key: 'security', label: t('nav_admin_security') || 'Security & Roles', icon: <ShieldCheck size={20} aria-hidden="true" /> },
         { key: 'courses', label: t('nav_admin_courses') || 'Course Management', icon: <BookOpen size={20} aria-hidden="true" /> },
+        { key: 'recordings', label: t('nav_admin_recordings') || 'Live Recordings', icon: <Video size={20} aria-hidden="true" /> },
         { key: 'analytics', label: t('nav_admin_analytics') || 'Analytics Dashboard', icon: <BarChart3 size={20} aria-hidden="true" /> },
         { key: 'finances', label: t('nav_admin_finances') || 'Finances & Revenue', icon: <Wallet size={20} aria-hidden="true" /> },
         { key: 'cms', label: t('nav_admin_cms') || 'CMS & Comms', icon: <Megaphone size={20} aria-hidden="true" /> },
@@ -7550,6 +7552,7 @@ const resetCalendarForm = () => {
                         {activeTab === 'security' && renderSecurity()}
                         {activeTab === 'courses' && renderCourses()}
                         {activeTab === 'course_builder' && renderCourseBuilder()}
+                        {activeTab === 'recordings' && <AdminRecordingsPanel />}
                         {activeTab === 'analytics' && renderAnalytics()}
                         {activeTab === 'finances' && renderFinances()}
                         {activeTab === 'cms' && renderCMS()}

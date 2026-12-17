@@ -3,26 +3,95 @@ import { useTheme } from '../../context/ThemeContext';
 import { liveSessionService } from '../../services/api';
 import { X, Link2, Loader } from 'lucide-react';
 
-const PLATFORMS = ['Jitsi Meet', 'Zoom', 'Google Meet', 'Custom'];
+const PLATFORMS = ['Jitsi Meet', 'Zoom', 'Custom'];
+const ZOOM_PMI_STORAGE_KEY = 'emare_zoom_pmi';
+const DRAFT_STORAGE_KEY = 'emare_live_session_draft';
 
 export default function LiveSessionFormModal({ courses = [], session = null, onSuccess, onClose }) {
     const { colors: c } = useTheme();
     const isEdit = !!session;
 
-    const [form, setForm] = useState({
-        title: '',
-        description: '',
-        courseRef: courses[0]?._id || '',
-        startTime: '',
-        durationMinutes: 60,
-        platform: 'Jitsi Meet',
-        meetingLink: '',
-        meetingPassword: '',
+    const [form, setForm] = useState(() => {
+        if (!session) {
+            try {
+                const draft = JSON.parse(sessionStorage.getItem(DRAFT_STORAGE_KEY) || 'null');
+                if (draft && typeof draft === 'object') {
+                    return {
+                        title: draft.title || '',
+                        description: draft.description || '',
+                        courseRef: draft.courseRef || courses[0]?._id || '',
+                        startTime: draft.startTime || '',
+                        durationMinutes: draft.durationMinutes || 60,
+                        platform: PLATFORMS.includes(draft.platform) ? draft.platform : 'Jitsi Meet',
+                        meetingLink: draft.meetingLink || '',
+                        meetingPassword: draft.meetingPassword || '',
+                    };
+                }
+            } catch { /* noop */ }
+        }
+        return {
+            title: '',
+            description: '',
+            courseRef: courses[0]?._id || '',
+            startTime: '',
+            durationMinutes: 60,
+            platform: 'Jitsi Meet',
+            meetingLink: '',
+            meetingPassword: '',
+        };
     });
+
+    // Preserve unsaved draft so accidental reloads never erase the instructor's inputs
+    useEffect(() => {
+        if (isEdit) return;
+        try {
+            sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(form));
+        } catch { /* noop */ }
+    }, [form, isEdit]);
     const [errors, setErrors] = useState({});
     const [linkMsg, setLinkMsg] = useState(null);
     const [generating, setGenerating] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [zoomConfigured, setZoomConfigured] = useState(false);
+    const [savedZoomPmi, setSavedZoomPmi] = useState(() => {
+        try {
+            const cached = JSON.parse(localStorage.getItem(ZOOM_PMI_STORAGE_KEY) || '{}');
+            return cached.url || '';
+        } catch {
+            return '';
+        }
+    });
+    const [savedZoomPassword, setSavedZoomPassword] = useState(() => {
+        try {
+            const cached = JSON.parse(localStorage.getItem(ZOOM_PMI_STORAGE_KEY) || '{}');
+            return cached.password || '';
+        } catch {
+            return '';
+        }
+    });
+    const [rememberZoomPmi, setRememberZoomPmi] = useState(true);
+    const [savingPmi, setSavingPmi] = useState(false);
+
+    useEffect(() => {
+        liveSessionService.getIntegrationStatus()
+            .then(res => {
+                const d = res.data?.data;
+                if (typeof d?.zoomConfigured === 'boolean') {
+                    setZoomConfigured(d.zoomConfigured);
+                }
+                if (d?.zoomPersonalMeetingUrl) {
+                    setSavedZoomPmi(d.zoomPersonalMeetingUrl);
+                    setSavedZoomPassword(d.zoomPersonalMeetingPassword || '');
+                    try {
+                        localStorage.setItem(ZOOM_PMI_STORAGE_KEY, JSON.stringify({
+                            url: d.zoomPersonalMeetingUrl,
+                            password: d.zoomPersonalMeetingPassword || ''
+                        }));
+                    } catch { /* noop */ }
+                }
+            })
+            .catch(() => {});
+    }, []);
 
     // Pre-fill when editing
     useEffect(() => {
@@ -33,7 +102,7 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                 courseRef: session.courseRef?._id || session.courseRef || '',
                 startTime: session.startTime ? new Date(session.startTime).toISOString().slice(0, 16) : '',
                 durationMinutes: session.durationMinutes || 60,
-                platform: session.platform || 'Jitsi Meet',
+                platform: PLATFORMS.includes(session.platform) ? session.platform : 'Custom',
                 meetingLink: session.meetingLink || '',
                 meetingPassword: session.meetingPassword || '',
             });
@@ -52,9 +121,7 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
         if (!link) {
             e.meetingLink = form.platform === 'Jitsi Meet'
                 ? 'Click "Generate Link" to create a Jitsi room.'
-                : form.platform === 'Google Meet'
-                    ? 'Click "Generate Link" or paste your Google Meet link.'
-                    : 'A meeting link is required.';
+                : 'A meeting link is required.';
         } else {
             try { new URL(link); } catch { e.meetingLink = 'Must be a valid URL (http/https).'; }
         }
@@ -62,34 +129,70 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
         return Object.keys(e).length === 0;
     };
 
-    const handleGenerateLink = async () => {
+    const handleGenerateLink = async (overridePlatform = null) => {
+        const targetPlatform = typeof overridePlatform === 'string' ? overridePlatform : form.platform;
         setLinkMsg(null);
-        if (!form.title.trim()) {
-            setErrors(prev => ({ ...prev, title: 'Enter a title first — it names the meeting room.' }));
-            return;
-        }
-        if (form.platform === 'Custom') {
+        if (targetPlatform === 'Custom') {
             setLinkMsg({ type: 'info', text: 'Paste your custom meeting URL in the field below.' });
             return;
         }
+        const effectiveTitle = form.title.trim() || 'Live Class';
         setGenerating(true);
         try {
             const res = await liveSessionService.generateLink({
-                platform: form.platform,
-                title: form.title,
+                platform: targetPlatform,
+                title: effectiveTitle,
                 startTime: form.startTime ? new Date(form.startTime).toISOString() : undefined,
                 durationMinutes: Number(form.durationMinutes) || 60,
             });
-            const url = res.data?.data?.url;
+            const data = res.data?.data || {};
+            const url = data.url;
             if (!url) throw new Error('No URL returned.');
+            set('platform', targetPlatform);
             set('meetingLink', url);
+            if (data.password) {
+                set('meetingPassword', data.password);
+            }
             setErrors(prev => ({ ...prev, meetingLink: undefined }));
-            setLinkMsg({ type: 'success', text: 'Link generated successfully.' });
+            setLinkMsg({
+                type: 'success',
+                text: data.note || `${targetPlatform} link generated automatically.`
+            });
         } catch (err) {
             const msg = err.response?.data?.message || err.message || 'Could not generate link.';
             setLinkMsg({ type: 'error', text: msg });
         } finally {
             setGenerating(false);
+        }
+    };
+
+    const handleSaveZoomPmi = async () => {
+        const url = form.meetingLink.trim();
+        if (!url) {
+            setErrors(prev => ({ ...prev, meetingLink: 'Paste your Zoom Personal Meeting link first (e.g. https://zoom.us/j/...).' }));
+            setLinkMsg(null);
+            return;
+        }
+        setSavingPmi(true);
+        setLinkMsg(null);
+        try {
+            const res = await liveSessionService.saveZoomPmi({
+                zoomPersonalMeetingUrl: url,
+                zoomPersonalMeetingPassword: form.meetingPassword.trim()
+            });
+            const savedUrl = res.data?.data?.zoomPersonalMeetingUrl || url;
+            const savedPass = res.data?.data?.zoomPersonalMeetingPassword || '';
+            setSavedZoomPmi(savedUrl);
+            setSavedZoomPassword(savedPass);
+            try {
+                localStorage.setItem(ZOOM_PMI_STORAGE_KEY, JSON.stringify({ url: savedUrl, password: savedPass }));
+            } catch { /* noop */ }
+            setErrors(prev => ({ ...prev, meetingLink: undefined }));
+            setLinkMsg({ type: 'success', text: 'Default Zoom Personal Meeting link saved! It will auto-fill whenever you choose Zoom.' });
+        } catch (err) {
+            setLinkMsg({ type: 'error', text: err.response?.data?.message || 'Failed to save Zoom link.' });
+        } finally {
+            setSavingPmi(false);
         }
     };
 
@@ -103,12 +206,14 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                 startTime: new Date(form.startTime).toISOString(),
                 durationMinutes: Number(form.durationMinutes),
                 meetingLink: form.meetingLink.trim(),
+                saveAsDefaultZoom: form.platform === 'Zoom' && rememberZoomPmi
             };
             let res;
             if (isEdit) {
                 res = await liveSessionService.updateSession(session._id, payload);
             } else {
                 res = await liveSessionService.createSession(payload);
+                try { sessionStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* noop */ }
             }
             onSuccess(res.data.data, isEdit);
         } catch (err) {
@@ -137,7 +242,10 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                     <h3 style={{ color: c.text, fontSize: '18px', fontWeight: '800', margin: 0 }}>
                         {isEdit ? 'Edit Live Session' : 'Create Live Session'}
                     </h3>
-                    <button onClick={onClose} style={{ background: 'transparent', border: `1px solid ${c.border}`, color: c.textMuted, borderRadius: '8px', width: '32px', height: '32px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <button onClick={() => {
+                        if (!isEdit) { try { sessionStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* noop */ } }
+                        onClose();
+                    }} style={{ background: 'transparent', border: `1px solid ${c.border}`, color: c.textMuted, borderRadius: '8px', width: '32px', height: '32px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                         <X size={16} />
                     </button>
                 </div>
@@ -191,17 +299,32 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                     {/* Platform */}
                     <div>
                         <label style={lbl}>Meeting Platform</label>
-                        <select style={inp(false)} value={form.platform} onChange={e => {
+                        <select style={inp(false)} value={form.platform} onChange={async e => {
                             const nextPlatform = e.target.value;
                             set('platform', nextPlatform);
                             setLinkMsg(null);
-                            // Clear link if it belongs to a different platform
-                            if (form.meetingLink && (
-                                (form.meetingLink.includes('meet.jit.si') && nextPlatform !== 'Jitsi Meet') ||
-                                (form.meetingLink.includes('meet.google.com') && nextPlatform !== 'Google Meet') ||
-                                (form.meetingLink.includes('zoom.us') && nextPlatform !== 'Zoom')
-                            )) {
+                            setErrors(prev => ({ ...prev, meetingLink: undefined }));
+
+                            if (nextPlatform === 'Zoom') {
+                                if (!zoomConfigured && savedZoomPmi) {
+                                    set('meetingLink', savedZoomPmi);
+                                    if (savedZoomPassword) set('meetingPassword', savedZoomPassword);
+                                    setLinkMsg({ type: 'success', text: 'Default Zoom Personal Meeting link auto-filled.' });
+                                    return;
+                                }
                                 set('meetingLink', '');
+                                await handleGenerateLink('Zoom');
+                            } else if (nextPlatform === 'Jitsi Meet') {
+                                set('meetingLink', '');
+                                await handleGenerateLink('Jitsi Meet');
+                            } else {
+                                // Clear link if it belongs to another platform
+                                if (form.meetingLink && (
+                                    form.meetingLink.includes('meet.jit.si') ||
+                                    form.meetingLink.includes('zoom.us')
+                                )) {
+                                    set('meetingLink', '');
+                                }
                             }
                         }}>
                             {PLATFORMS.map(p => <option key={p} value={p}>{p}</option>)}
@@ -216,7 +339,11 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                             style={inp(errors.meetingLink)}
                             value={form.meetingLink}
                             onChange={e => { set('meetingLink', e.target.value); setErrors(prev => ({ ...prev, meetingLink: undefined })); }}
-                            placeholder={form.platform === 'Google Meet' ? 'https://meet.google.com/xxx-yyyy-zzz' : 'https://…'}
+                            placeholder={
+                                form.platform === 'Zoom'
+                                    ? 'https://zoom.us/j/1234567890'
+                                    : 'https://…'
+                            }
                         />
                         {errors.meetingLink && <p style={errTxt}>{errors.meetingLink}</p>}
                         {linkMsg && (
@@ -224,19 +351,29 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
                                 {linkMsg.type === 'success' ? '✓ ' : linkMsg.type === 'error' ? '⚠ ' : 'ℹ '}{linkMsg.text}
                             </p>
                         )}
+                        {form.platform === 'Zoom' && !zoomConfigured && /^https?:\/\/([a-z0-9-]+\.)?zoom\.us\//i.test(form.meetingLink.trim()) && (
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '12px', color: c.textMuted, cursor: 'pointer' }}>
+                                <input
+                                    type="checkbox"
+                                    checked={rememberZoomPmi}
+                                    onChange={(e) => setRememberZoomPmi(e.target.checked)}
+                                />
+                                Save this Zoom link as my default so selecting Zoom auto-fills it next time
+                            </label>
+                        )}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
                             {form.platform !== 'Custom' && (
-                                <button type="button" onClick={handleGenerateLink} disabled={generating}
+                                <button type="button" onClick={() => handleGenerateLink()} disabled={generating}
                                     style={{ background: 'rgba(99,102,241,0.12)', border: '1px solid rgba(99,102,241,0.3)', color: '#a5b4fc', borderRadius: '7px', padding: '7px 14px', fontWeight: '700', fontSize: '12px', cursor: generating ? 'wait' : 'pointer', opacity: generating ? 0.7 : 1, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                     {generating ? <Loader size={12} className="spin" /> : <Link2 size={12} />}
                                     {generating ? 'Generating…' : 'Generate Link'}
                                 </button>
                             )}
-                            {form.platform === 'Google Meet' && (
-                                <a href="https://meet.google.com/new" target="_blank" rel="noopener noreferrer"
-                                    style={{ textDecoration: 'none', background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', borderRadius: '7px', padding: '7px 14px', fontWeight: '700', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                    Open Google Meet ↗
-                                </a>
+                            {form.platform === 'Zoom' && !zoomConfigured && /^https?:\/\/([a-z0-9-]+\.)?zoom\.us\//i.test(form.meetingLink.trim()) && (
+                                <button type="button" onClick={handleSaveZoomPmi} disabled={savingPmi}
+                                    style={{ background: 'rgba(34,197,94,0.14)', border: '1px solid rgba(34,197,94,0.35)', color: '#4ade80', borderRadius: '7px', padding: '7px 14px', fontWeight: '700', fontSize: '12px', cursor: savingPmi ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                    {savingPmi ? 'Saving…' : savedZoomPmi ? 'Update Default Zoom Link' : 'Save as Default Zoom Link'}
+                                </button>
                             )}
                         </div>
                     </div>
@@ -249,7 +386,10 @@ export default function LiveSessionFormModal({ courses = [], session = null, onS
 
                     {/* Submit */}
                     <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '4px' }}>
-                        <button type="button" onClick={onClose}
+                        <button type="button" onClick={() => {
+                            if (!isEdit) { try { sessionStorage.removeItem(DRAFT_STORAGE_KEY); } catch { /* noop */ } }
+                            onClose();
+                        }}
                             style={{ background: 'transparent', border: `1px solid ${c.border}`, color: c.textMuted, borderRadius: '8px', padding: '10px 20px', fontWeight: '600', cursor: 'pointer' }}>
                             Cancel
                         </button>

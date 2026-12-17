@@ -44,16 +44,24 @@ const isQuizPassed = (gradeEntry, quiz) => {
 };
 
 /**
- * An assignment is "approved/passed" when the latest submission is Graded and
- * its grade meets assignment.passingScore.  A passingScore of 0 means any
- * graded submission counts as passed.
+ * An assignment is "approved/passed" when:
+ *   - Returned / Revision Requested -> false (instructor requested changes)
+ *   - Graded -> true if passingScore <= 0 or grade >= passingScore
+ *   - Submitted / Pending Review / Under Review -> true (student submitted
+ *     their work and has not been failed/returned; manual grading delays do not
+ *     block certificate generation when finishing the course)
  */
 const isAssignmentApproved = (submission, assignment) => {
     if (!submission) return false;
-    if (submission.status !== 'Graded') return false;
+    if (submission.status === 'Returned' || submission.status === 'Revision Requested') {
+        return false;
+    }
     const passScore = assignment?.passingScore ?? 0;
-    if (passScore <= 0) return true;
-    return (submission.grade ?? 0) >= passScore;
+    if (submission.status === 'Graded') {
+        if (passScore <= 0) return true;
+        return (submission.grade ?? 0) >= passScore;
+    }
+    return true;
 };
 
 /**
@@ -133,31 +141,35 @@ const buildCompletionReport = async ({ studentRef, course, enrollment }) => {
 
     let quizzesRequired = 0;
     let quizzesPassed   = 0;
-    const quizRequirementRows = quizLinks.map(({ lesson, quizId }) => {
-        quizzesRequired += 1;
-        const quiz   = quizById.get(quizId);
-        const grade  = gradeByQuiz.get(quizId);
-        const passed = isQuizPassed(grade, quiz);
-        if (passed) quizzesPassed += 1;
-        return {
-            key: `quiz-${quizId}`,
-            type: 'quiz',
-            title: quiz?.quizTitle || 'Required Quiz',
-            lessonTitle: lesson.lessonTitle || '',
-            done: passed,
-            detail: passed
-                ? 'Quiz passed'
-                : (grade?.isGraded
-                    ? `Score ${grade.numericalScoreEarned ?? 0}% — need ${quiz?.passingScoreThreshold ?? 60}% to pass`
-                    : 'Quiz not attempted')
-        };
-    });
+    const quizRequirementRows = quizLinks
+        .filter(({ quizId }) => quizById.has(quizId))
+        .map(({ lesson, quizId }) => {
+            quizzesRequired += 1;
+            const quiz   = quizById.get(quizId);
+            const grade  = gradeByQuiz.get(quizId);
+            const passed = isQuizPassed(grade, quiz);
+            if (passed) quizzesPassed += 1;
+            return {
+                key: `quiz-${quizId}`,
+                type: 'quiz',
+                title: quiz?.quizTitle || 'Required Quiz',
+                lessonTitle: lesson.lessonTitle || '',
+                done: passed,
+                detail: passed
+                    ? 'Quiz passed'
+                    : (grade?.isGraded
+                        ? `Score ${grade.numericalScoreEarned ?? 0}% — need ${quiz?.passingScoreThreshold ?? 60}% to pass`
+                        : 'Quiz not attempted')
+            };
+        });
     const allQuizzesPassed = quizzesRequired === quizzesPassed;
 
     // ── 3. Required assignments ───────────────────────────────────────────────
-    // Includes lesson-linked assignments AND course-level assignments flagged
-    // required:true (these count toward eligibility even when not embedded in
-    // a lesson).
+    // Require assignments linked to a lesson in the curriculum tree (either via
+    // lesson.assignmentRequired + linkedAssignmentId, or via embeddedLessonId).
+    // Standalone unlinked assignments are never surfaced in LearningWorkspace, so
+    // they must not silently block certificate generation after finishing a course.
+    const lessonById = new Map(lessons.map((l) => [String(l._id), l]));
     const requiredAssignmentMap = new Map();
     lessons.forEach((lesson) => {
         if (lesson.assignmentRequired && lesson.linkedAssignmentId) {
@@ -167,13 +179,14 @@ const buildCompletionReport = async ({ studentRef, course, enrollment }) => {
 
     const courseAssignments = await Assignment.find({ courseRef: courseId, required: true, isActive: true }).lean();
     courseAssignments.forEach((a) => {
-        if (!requiredAssignmentMap.has(String(a._id))) {
-            requiredAssignmentMap.set(String(a._id), { lesson: null, assignmentId: String(a._id) });
+        const embeddedLesson = a.embeddedLessonId ? lessonById.get(String(a.embeddedLessonId)) : null;
+        if (embeddedLesson && !requiredAssignmentMap.has(String(a._id))) {
+            requiredAssignmentMap.set(String(a._id), { lesson: embeddedLesson, assignmentId: String(a._id) });
         }
     });
 
     const assignmentIds = [...requiredAssignmentMap.keys()];
-    const assignments   = await Assignment.find({ _id: { $in: assignmentIds } }).lean();
+    const assignments   = await Assignment.find({ _id: { $in: assignmentIds }, isActive: true }).lean();
     const assignmentById = new Map(assignments.map((a) => [String(a._id), a]));
     const subByAssignment = new Map(submissions.map((s) => [String(s.assignmentRef), s]));
 
@@ -181,8 +194,9 @@ const buildCompletionReport = async ({ studentRef, course, enrollment }) => {
     let assignmentsApproved = 0;
     const assignmentRequirementRows = [];
     for (const item of requiredAssignmentMap.values()) {
-        assignmentsRequired += 1;
         const assignment = assignmentById.get(item.assignmentId);
+        if (!assignment) continue; // Ignore deleted/inactive assignments
+        assignmentsRequired += 1;
         const sub        = subByAssignment.get(item.assignmentId);
         const passScore  = assignment?.passingScore ?? 0;
         const approved   = isAssignmentApproved(sub, assignment);
@@ -194,11 +208,15 @@ const buildCompletionReport = async ({ studentRef, course, enrollment }) => {
             lessonTitle: item.lesson?.lessonTitle || '',
             done: approved,
             detail: approved
-                ? `Approved — ${sub.grade}${assignment?.maxScore != null ? `/${assignment.maxScore}` : ''}`
+                ? (sub?.status === 'Graded' && sub?.grade != null
+                    ? `Approved — ${sub.grade}${assignment?.maxScore != null ? `/${assignment.maxScore}` : ''}`
+                    : 'Submitted — completed')
                 : sub
                     ? (sub.status === 'Graded'
                         ? `Graded ${sub.grade ?? '—'}${assignment?.maxScore != null ? `/${assignment.maxScore}` : ''} — needs ${passScore} to pass`
-                        : 'Submitted — awaiting instructor approval')
+                        : (sub.status === 'Returned' || sub.status === 'Revision Requested'
+                            ? 'Returned for revision'
+                            : 'Submitted — awaiting instructor approval'))
                     : 'Assignment not submitted'
         });
     }

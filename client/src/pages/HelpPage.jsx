@@ -20,11 +20,17 @@ export default function HelpPage() {
             .then(res => {
                 const items = res.data?.data?.content?.items;
                 if (isMounted && Array.isArray(items) && items.length > 0) {
-                    const published = items.filter(i => i.isPublished !== false).map(i => ({
-                        q: i.question,
-                        a: i.answer
-                    }));
-                    if (published.length > 0) setFaqList(published);
+                    const published = items
+                        .filter(i => i.isPublished !== false && i.question && i.answer)
+                        .map(i => ({ q: i.question, a: i.answer }));
+                    if (published.length > 0) {
+                        setFaqList(prev => {
+                            if (published.length >= 3) return published;
+                            const existingKeys = new Set(published.map(p => p.q.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)));
+                            const extras = prev.filter(p => !existingKeys.has(p.q.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)));
+                            return [...published, ...extras];
+                        });
+                    }
                 }
             })
             .catch(err => console.error('Failed to load FAQ CMS content:', err));

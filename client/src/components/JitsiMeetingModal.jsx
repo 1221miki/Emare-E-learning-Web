@@ -3,6 +3,13 @@ import { X, Maximize, Minimize, Loader, AlertCircle, CheckCircle, Radio, Cloud, 
 import { JitsiConferenceRecorder } from '../services/jitsiRecorderService';
 import RecordingStatusBadge from './RecordingStatusBadge';
 import { liveSessionService } from '../services/api';
+import {
+    joinCourseRoom,
+    onRecordingStatusChanged,
+    offRecordingStatusChanged,
+    onRecordingProgress,
+    offRecordingProgress
+} from '../services/socket';
 
 /**
  * JitsiMeetingModal
@@ -40,7 +47,39 @@ export default function JitsiMeetingModal({
     // Recording state
     const [recordingStatus, setRecordingStatus] = useState(session?.recordingStatus || 'not_started');
     const [elapsedSeconds, setElapsedSeconds]   = useState(0);
+    const [uploadProgress, setUploadProgress]   = useState(0);
     const [savingRecording, setSavingRecording] = useState(false);
+
+    useEffect(() => {
+        if (session?.recordingStatus && session.recordingStatus !== 'not_started') {
+            setRecordingStatus(session.recordingStatus);
+        } else if (session?.status === 'live') {
+            setRecordingStatus('recording');
+        }
+    }, [session?.recordingStatus, session?.status]);
+
+    useEffect(() => {
+        const courseId = session?.courseRef?._id || session?.courseRef;
+        if (courseId) joinCourseRoom(courseId);
+
+        const handleStatus = (data) => {
+            if (!session?._id || String(data?.sessionId) !== String(session._id)) return;
+            if (data.status) setRecordingStatus(data.status);
+            if (typeof data.progress === 'number') setUploadProgress(data.progress);
+        };
+        const handleProgress = (data) => {
+            if (!session?._id || String(data?.sessionId) !== String(session._id)) return;
+            if (data.status) setRecordingStatus(data.status);
+            if (typeof data.progress === 'number') setUploadProgress(data.progress);
+        };
+
+        onRecordingStatusChanged(handleStatus);
+        onRecordingProgress(handleProgress);
+        return () => {
+            offRecordingStatusChanged(handleStatus);
+            offRecordingProgress(handleProgress);
+        };
+    }, [session?._id, session?.courseRef]);
 
     const fmtTimer = (sec) => {
         const m = Math.floor(sec / 60);
@@ -90,7 +129,8 @@ export default function JitsiMeetingModal({
                 savedRecording = res.data?.recording;
             }
 
-            setRecordingStatus('ready');
+            setRecordingStatus('published');
+            setUploadProgress(100);
             if (savedRecording) {
                 onRecordingComplete?.(savedRecording);
             }
@@ -207,9 +247,12 @@ export default function JitsiMeetingModal({
                     if (isInstructor && session?._id) {
                         try {
                             const recorder = new JitsiConferenceRecorder(session._id, {
+                                enableMediaCapture: true,
+                                preferDisplayCapture: true,
                                 sessionTitle: session.title,
                                 onStatusChange: (s) => setRecordingStatus(s),
-                                onTimerTick: (sec) => setElapsedSeconds(sec)
+                                onTimerTick: (sec) => setElapsedSeconds(sec),
+                                onProgress: (pct) => setUploadProgress(pct)
                             });
                             recorderRef.current = recorder;
                             await recorder.start(api);
@@ -309,10 +352,10 @@ export default function JitsiMeetingModal({
                             </span>
                         </div>
 
-                        {/* Status badge */}
+                        {/* Status badge + explicit REC pill visible to all participants */}
                         {recordingStatus !== 'not_started' && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <RecordingStatusBadge status={recordingStatus} />
+                                <RecordingStatusBadge status={recordingStatus} progress={uploadProgress} />
                                 {recordingStatus === 'recording' && (
                                     <span style={{ color: '#f87171', fontSize: '12px', fontWeight: '800', fontFamily: 'monospace', letterSpacing: '0.5px' }}>
                                         {fmtTimer(elapsedSeconds)}
@@ -388,7 +431,7 @@ export default function JitsiMeetingModal({
                                 Uploading your live class recording to Cloudinary and publishing it to enrolled students in MongoDB Atlas...
                             </p>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', background: 'rgba(234,179,8,0.12)', border: '1px solid rgba(234,179,8,0.3)', padding: '6px 14px', borderRadius: '20px', color: '#facc15', fontSize: '12px', fontWeight: '700' }}>
-                                <Loader size={12} style={{ animation: 'jitsiSpin 1s linear infinite' }} /> Status: Processing
+                                <Loader size={12} style={{ animation: 'jitsiSpin 1s linear infinite' }} /> Status: {recordingStatus === 'uploading' ? `Uploading ${uploadProgress}%` : 'Processing'}
                             </div>
                         </div>
                     </div>

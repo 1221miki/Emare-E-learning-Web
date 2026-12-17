@@ -162,8 +162,10 @@ const io = new Server(server, {
     }
 });
 
+const { setIO } = require('./utils/socketRegistry');
 const userSocketMap = new Map();
 app.set('io', io);
+setIO(io);
 
 io.on('connection', (socket) => {
     console.log(`Socket connected: ${socket.id}`);
@@ -189,7 +191,9 @@ io.on('connection', (socket) => {
                     socket.join(`course:${courseId}`);
                 });
                 
-                if (user.assignedRole === 'Instructor') {
+                if (user.assignedRole === 'Instructor' || user.assignedRole === 'Admin') {
+                    const { cancelAutoFinalizeOnReconnect } = require('./services/recordingService');
+                    cancelAutoFinalizeOnReconnect(socket.userId);
                     const courses = await Course.find({ assignedInstructorRef: user._id }).select('_id');
                     courses.forEach(course => {
                         socket.join(`course:${course._id.toString()}`);
@@ -230,9 +234,20 @@ io.on('connection', (socket) => {
         }
     });
 
+    socket.on('recordingHeartbeat', () => {
+        if (socket.userId && (socket.userRole === 'Instructor' || socket.userRole === 'Admin')) {
+            const { cancelAutoFinalizeOnReconnect } = require('./services/recordingService');
+            cancelAutoFinalizeOnReconnect(socket.userId);
+        }
+    });
+
     socket.on('disconnect', () => {
         if (socket.userId) {
             userSocketMap.delete(socket.userId);
+            if (socket.userRole === 'Instructor' || socket.userRole === 'Admin') {
+                const { scheduleAutoFinalizeOnDisconnect } = require('./services/recordingService');
+                scheduleAutoFinalizeOnDisconnect(socket.userId, io);
+            }
         }
         console.log(`Socket disconnected: ${socket.id}`);
     });

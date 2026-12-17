@@ -23,6 +23,7 @@ import { getLessonVideoUrl, getVideoEmbedUrl, getVideoRenderMode, getVideoErrorR
 import CheckpointTimeline from '../../components/student/CheckpointTimeline';
 import LessonQuiz from '../../components/student/LessonQuiz';
 import LessonAssignment from '../../components/student/LessonAssignment';
+import RecordedLiveClasses from '../../components/course/RecordedLiveClasses';
 
 // ── Inline icons ──────────────────────────────────────────────────────────────
 const IconPlay  = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>;
@@ -1905,8 +1906,8 @@ export default function LearningWorkspace() {
                         )}
 
                         {/* Tabs */}
-                        <div style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${border}`, marginTop: 18 }}>
-                            {[['overview','Overview'], ['resources','Resources & Notes'], ['notes','About Course']].map(([key, label]) => (
+                        <div style={{ display: 'flex', gap: 4, borderBottom: `1px solid ${border}`, marginTop: 18, flexWrap: 'wrap' }}>
+                            {[['overview','Overview'], ['resources','Resources & Notes'], ['recordings','Recorded Live Classes'], ['notes','About Course']].map(([key, label]) => (
                                 <button key={key} className="tab-btn" onClick={() => setTab(key)} style={{ background: tab === key ? `${accent}18` : 'transparent', color: tab === key ? accent : muted, borderBottom: tab === key ? `2px solid ${accent}` : '2px solid transparent', borderRadius: '6px 6px 0 0' }}>
                                     {label}
                                 </button>
@@ -1984,6 +1985,14 @@ export default function LearningWorkspace() {
                                     </div>
                                 )}
                             </div>
+                        )}
+
+                        {tab === 'recordings' && (
+                            <RecordedLiveClasses
+                                courseId={course?._id || courseId}
+                                isEnrolled={true}
+                                colors={{ text, textMuted: muted, bgCard, border }}
+                            />
                         )}
 
                         {tab === 'notes' && (

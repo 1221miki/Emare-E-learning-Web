@@ -426,6 +426,36 @@ const deleteProviderResource = async (event = {}) => {
     return true;
 };
 
+/**
+ * Fetches a completed Zoom cloud recording MP4/playback URL for a meeting if
+ * Server-to-Server Zoom OAuth is configured and cloud recordings exist.
+ * Returns null gracefully when unconfigured or unavailable.
+ */
+const fetchZoomCloudRecording = async (meetingId) => {
+    try {
+        if (!meetingId || !(await providerConfigured('zoom'))) {
+            return null;
+        }
+        const token = await getZoomToken();
+        const encodedId = encodeURIComponent(String(meetingId));
+        const resp = await axios.get(`https://api.zoom.us/v2/meetings/${encodedId}/recordings`, {
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: 15000
+        });
+        const files = resp.data?.recording_files || [];
+        const mp4 = files.find((f) => f.file_type === 'MP4' && f.download_url) || files.find((f) => f.play_url);
+        if (!mp4) return null;
+        return {
+            downloadUrl: mp4.download_url || '',
+            playUrl: mp4.play_url || resp.data?.share_url || '',
+            accessToken: token,
+            fileSize: mp4.file_size || 0
+        };
+    } catch {
+        return null;
+    }
+};
+
 module.exports = {
     PROVIDERS,
     normalizeProvider,
@@ -436,5 +466,6 @@ module.exports = {
     generateMeetingUrl,
     resolveMeetingUrl,
     mergeMeetingInfo,
-    deleteProviderResource
+    deleteProviderResource,
+    fetchZoomCloudRecording
 };

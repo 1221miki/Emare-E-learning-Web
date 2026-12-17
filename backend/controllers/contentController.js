@@ -16,10 +16,11 @@ const defaultContent = {
     },
     faq: {
         items: [
-            { id: 'faq_1', question: 'How do I enroll in a course?', answer: 'Create an account, browse our catalog, and click "Enroll Now".', isPublished: true },
-            { id: 'faq_2', question: 'Are there free courses available?', answer: 'Yes! We offer several free courses across various categories.', isPublished: true },
-            { id: 'faq_3', question: 'Do I receive a certificate?', answer: 'Absolutely. Upon successful completion, you receive a digital certificate.', isPublished: true },
-            { id: 'faq_4', question: 'Can I stream course videos online?', answer: 'Yes, all enrolled courses offer high-quality online streaming with accompanying resources.', isPublished: true }
+            { id: 'faq_1', question: 'How do I enroll in a course?', answer: 'Create an account, browse our catalog, and click "Enroll Now" to begin learning immediately.', isPublished: true },
+            { id: 'faq_2', question: 'Are there free courses available?', answer: 'Yes! We offer several free courses across various technical categories so you can get started right away.', isPublished: true },
+            { id: 'faq_3', question: 'Do I receive a certificate?', answer: 'Absolutely. Upon completing all required lessons and activities, you receive a verifiable digital certificate.', isPublished: true },
+            { id: 'faq_4', question: 'Can I watch recorded live classes later?', answer: 'Yes! All live classes are recorded automatically and published in the Recorded Live Classes section of your enrolled course.', isPublished: true },
+            { id: 'faq_5', question: 'How do discount coupons work?', answer: 'Subscribe with your email below to receive a 10% discount coupon code valid for 30 days on any paid course.', isPublished: true }
         ]
     },
     contact: {

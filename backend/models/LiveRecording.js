@@ -1,6 +1,13 @@
 const mongoose = require('mongoose');
 
 const LiveRecordingSchema = new mongoose.Schema({
+    recordingCode: {
+        type: String,
+        unique: true,
+        sparse: true,
+        trim: true,
+        index: true
+    },
     liveSession: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'LiveSession',
@@ -32,6 +39,14 @@ const LiveRecordingSchema = new mongoose.Schema({
         required: false,
         default: ''
     },
+    cloudUrl: {
+        type: String,
+        default: ''
+    },
+    localFilePath: {
+        type: String,
+        default: ''
+    },
     thumbnailUrl: {
         type: String,
         default: ''
@@ -45,6 +60,10 @@ const LiveRecordingSchema = new mongoose.Schema({
         type: String,
         default: ''
     },
+    mimeType: {
+        type: String,
+        default: 'video/webm'
+    },
     fileSize: {
         type: Number,
         default: 0
@@ -53,9 +72,27 @@ const LiveRecordingSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
+    chunkCount: {
+        type: Number,
+        default: 0
+    },
+    uploadProgress: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 100
+    },
+    uploadAttempts: {
+        type: Number,
+        default: 0
+    },
+    lastUploadError: {
+        type: String,
+        default: ''
+    },
     status: {
         type: String,
-        enum: ['recording', 'processing', 'ready', 'failed', 'available', 'draft'],
+        enum: ['recording', 'processing', 'uploading', 'published', 'ready', 'failed', 'available', 'draft'],
         default: 'processing',
         index: true
     },
