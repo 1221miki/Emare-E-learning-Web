@@ -16,7 +16,11 @@ const CertificateVerification = require('../models/CertificateVerification');
 const Enrollment          = require('../models/Enrollment');
 const User                = require('../models/User');
 const Course              = require('../models/Course');
-const { generateCertificatePdf, generateCertificateId } = require('../services/certificateService');
+const {
+    generateCertificatePdf,
+    generateCertificateId,
+    resolveVerificationBaseUrl
+} = require('../services/certificateService');
 const { buildCompletionReport } = require('../services/completionService');
 const { createNotification } = require('./notificationController');
 
@@ -25,33 +29,39 @@ const { createNotification } = require('./notificationController');
 /** Safe public payload — never exposes email or sensitive fields */
 function publicCertPayload(cert) {
     return {
-        certificateId:   cert.certificateId,
-        studentName:     cert.studentRef?.fullName || cert.studentRef?.username || 'Student',
-        course:          cert.courseRef?.courseTitle  || cert.courseRef?.title   || 'Course',
+        certificateId:   cert.certificateId || cert.certificateNumber,
+        studentName:     cert.studentRef?.fullName || cert.studentRef?.username || cert.metadata?.studentName || 'Student',
+        course:          cert.courseRef?.courseTitle  || cert.courseRef?.title   || cert.metadata?.courseName || 'Course',
         issuer:          cert.issuerName || 'Emare ICT Hub',
         issueDate:       cert.issueDate,
-        completionDate:  cert.completionDate,
+        completionDate:  cert.completionDate || cert.issueDate,
         status:          cert.status,
         grade:           cert.grade,
         platform:        'Emare ICT Hub — Ethiopian Tech Learning Platform'
     };
 }
 
-/**
- * Frontend base URL for QR / verification links embedded in certificates.
- *
- * Priority:
- *  1. FRONTEND_URL env var — the React app's LAN IP or public domain.
- *     QR codes point to /verify-certificate/:id on the React app.
- *     Local dev example:  FRONTEND_URL=http://10.18.56.22:5173
- *     Production example: FRONTEND_URL=https://emare.example.com
- *  2. APP_BASE_URL env var — backend base (used as fallback).
- *  3. The request host (req.protocol + req.get('host')) — last resort.
- *     On localhost this yields http://127.0.0.1:5000 which is unreachable
- *     from phones/external devices, so always prefer the env vars above.
- */
-const reqBaseUrl = (req) =>
-    (process.env.FRONTEND_URL || process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+function escapeRegex(str) {
+    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function findCertificateByPublicId(rawId) {
+    const cleanId = decodeURIComponent(String(rawId || '')).trim();
+    if (!cleanId) return null;
+    const regex = new RegExp(`^${escapeRegex(cleanId)}$`, 'i');
+    const or = [
+        { certificateId: regex },
+        { certificateNumber: regex }
+    ];
+    if (/^[a-f\d]{24}$/i.test(cleanId)) {
+        or.push({ _id: cleanId });
+    }
+    return Certificate.findOne({ $or: or })
+        .populate('studentRef', 'fullName username')
+        .populate('courseRef', 'courseTitle title');
+}
+
+const reqBaseUrl = (req) => resolveVerificationBaseUrl(req);
 
 // ── GET /certificates/check/:courseId  (protected) ───────────────────────────
 exports.checkEligibility = async (req, res) => {
@@ -276,21 +286,20 @@ exports.issueCertificate = async (req, res) => {
 // ── GET /certificates/verify/:certificateId  (PUBLIC — no auth) ──────────────
 exports.verify = async (req, res) => {
     try {
-        const { certificateId } = req.params;
-        if (!certificateId) {
+        const rawId = req.params.certificateId;
+        const cleanId = decodeURIComponent(String(rawId || '')).trim();
+        if (!cleanId) {
             return res.status(400).json({ success: false, message: 'Certificate ID is required.' });
         }
 
-        const cert = await Certificate.findOne({ certificateId })
-            .populate('studentRef', 'fullName username')
-            .populate('courseRef',  'courseTitle title');
+        const cert = await findCertificateByPublicId(cleanId);
 
         if (!cert) {
             // Log failed attempt but don't reveal anything
             await CertificateVerification.create({
                 verifierIp: req.ip,
                 result:     'NotFound',
-                rawPayload: { certificateId }
+                rawPayload: { certificateId: cleanId }
             }).catch(() => {});
             return res.status(404).json({
                 success: false,
@@ -306,7 +315,7 @@ exports.verify = async (req, res) => {
             certificateRef: cert._id,
             verifierIp:     req.ip,
             result:         isValid ? 'Valid' : 'Revoked',
-            rawPayload:     { certificateId }
+            rawPayload:     { certificateId: cleanId }
         }).catch(() => {});
 
         res.json({
@@ -364,10 +373,11 @@ exports.downloadCertificate = async (req, res) => {
         // (never generates a new ID — guarantees identical downloads)
         const template = await CertificateTemplate.findOne({ active: true }) || {};
         const pdfResult = await generateCertificatePdf({
-            studentName:    cert.studentRef?.fullName || cert.studentRef?.username || 'Student',
-            courseName:     cert.courseRef?.courseTitle || cert.courseRef?.title || 'Course',
+            studentName:    cert.studentRef?.fullName || cert.studentRef?.username || cert.metadata?.studentName || 'Student',
+            courseName:     cert.courseRef?.courseTitle || cert.courseRef?.title || cert.metadata?.courseName || 'Course',
             issuerName:     cert.issuerName || 'Emare ICT Hub',
             issueDate:      cert.issueDate,
+            completionDate: cert.completionDate || cert.issueDate,
             certificateId:  cert.certificateId,   // ← always the stored ID
             logoUrl:        template.logoUrl,
             signatureImage: template.signatureImage,
@@ -375,8 +385,12 @@ exports.downloadCertificate = async (req, res) => {
             verificationBaseUrl: reqBaseUrl(req)
         });
 
-        // Track downloads
-        await Certificate.findByIdAndUpdate(cert._id, { $inc: { downloadCount: 1 } });
+        // Track downloads & keep stored QR verification URL fresh
+        const downloadUpdates = { $inc: { downloadCount: 1 } };
+        if (pdfResult.verifyUrl && cert.qrCodeData !== pdfResult.verifyUrl) {
+            downloadUpdates.$set = { qrCodeData: pdfResult.verifyUrl };
+        }
+        await Certificate.findByIdAndUpdate(cert._id, downloadUpdates);
 
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition',
@@ -601,28 +615,23 @@ exports.verifyCertificate = exports.verify;
 // QR codes on PDFs point here. We always redirect to the Vercel frontend so
 // the full React certificate page is shown on any device, any network.
 exports.verifyPage = async (req, res) => {
-    const { certificateId } = req.params;
+    const rawId = req.params.certificateId;
+    const certificateId = decodeURIComponent(String(rawId || '')).trim();
     if (!certificateId) return res.redirect('/api/certificates/verify-page');
 
-    // ── Always redirect to the React frontend ─────────────────────────────────
-    // FRONTEND_URL is set on Render env vars dashboard.
-    // Hard-coded Vercel fallback ensures old QR codes keep working even if
-    // the env var is missing on the deployment.
-    const frontendBase = (process.env.FRONTEND_URL || 'https://asamnew-emare-elearning.vercel.app').replace(/\/+$/, '');
-    return res.redirect(301, `${frontendBase}/verify-certificate/${certificateId}`);
+    // Redirect to the React verification page unless caller explicitly asks for HTML
+    const frontendBase = reqBaseUrl(req);
+    if (req.query.format !== 'html' && frontendBase) {
+        return res.redirect(302, `${frontendBase}/verify-certificate/${encodeURIComponent(certificateId)}`);
+    }
 
-    const cert = await Certificate.findOne({ certificateId })
-        .populate('studentRef', 'fullName username')
-        .populate('courseRef', 'courseTitle title');
+    const cert = await findCertificateByPublicId(certificateId);
 
     const isValid = cert && (cert.status === 'Issued' || cert.status === 'Reissued');
     const d = cert ? publicCertPayload(cert) : null;
 
-    // Silently fix any stale qrCodeData stored in the DB so the next PDF
-    // download will embed the correct, accessible frontend URL.
     if (cert) {
-        const correctBase = (process.env.FRONTEND_URL || process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
-        const correctUrl  = `${correctBase}/verify-certificate/${certificateId}`;
+        const correctUrl = `${frontendBase}/verify-certificate/${encodeURIComponent(cert.certificateId)}`;
         if (cert.qrCodeData !== correctUrl) {
             Certificate.findByIdAndUpdate(cert._id, { qrCodeData: correctUrl }).catch(() => {});
         }

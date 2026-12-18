@@ -15,9 +15,119 @@
 
 const PDFDocument = require('pdfkit');
 const fs          = require('fs');
+const os          = require('os');
 const path        = require('path');
 const qrcode      = require('qrcode');
 const CertificateCounter = require('../models/CertificateCounter');
+
+const DEFAULT_PUBLIC_FRONTEND_URL = 'https://asamnew-emare-elearning.vercel.app';
+
+/**
+ * Pick the machine's best reachable LAN IPv4 address for local dev QR codes
+ * so phones on the same Wi-Fi/network can open verification URLs instead of
+ * failing on `localhost` / `127.0.0.1`.
+ */
+function getLanIp() {
+    const nets = os.networkInterfaces();
+    const candidates = [];
+
+    for (const [ifaceName, addrs] of Object.entries(nets)) {
+        for (const net of addrs || []) {
+            const isV4 = net.family === 'IPv4' || net.family === 4;
+            if (!isV4 || net.internal) continue;
+            if (net.address.startsWith('169.254.')) continue; // link-local
+
+            const lower = ifaceName.toLowerCase();
+            const isVirtual = /vethernet|hyper-v|wsl|docker|vmware|virtualbox|vbox|loopback|tailscale|zerotier/.test(lower);
+            const isWifiOrEth = /^(wi-?fi|wlan|ethernet|en\d|eth\d)/.test(lower);
+            const isHotspot = net.address.startsWith('192.168.137.');
+
+            let score = 0;
+            if (isWifiOrEth) score += 100;
+            if (!isVirtual) score += 50;
+            if (!isHotspot) score += 20;
+            if (net.address.startsWith('192.168.') || net.address.startsWith('10.')) score += 10;
+
+            candidates.push({ address: net.address, score });
+        }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0]?.address || null;
+}
+
+function isLocalhostUrl(rawUrl) {
+    if (!rawUrl) return false;
+    try {
+        const parsed = new URL(rawUrl);
+        return ['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
+    } catch {
+        return /\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|\/|$)/i.test(rawUrl);
+    }
+}
+
+function replaceLocalhostWithLan(rawUrl) {
+    if (!rawUrl || !isLocalhostUrl(rawUrl)) return rawUrl;
+    const lanIp = getLanIp();
+    if (!lanIp) return rawUrl;
+    try {
+        const parsed = new URL(rawUrl);
+        parsed.hostname = lanIp;
+        return parsed.toString().replace(/\/+$/, '');
+    } catch {
+        return rawUrl.replace(/(localhost|127\.0\.0\.1|0\.0\.0\.0)/i, lanIp).replace(/\/+$/, '');
+    }
+}
+
+function extractRequestOrigin(req) {
+    if (!req) return '';
+    const origin = (req.get('origin') || '').trim();
+    if (origin && /^https?:\/\//i.test(origin)) {
+        return origin.replace(/\/+$/, '');
+    }
+    const referer = (req.get('referer') || '').trim();
+    if (referer && /^https?:\/\//i.test(referer)) {
+        try {
+            return new URL(referer).origin.replace(/\/+$/, '');
+        } catch { /* ignore invalid referer */ }
+    }
+    return '';
+}
+
+/**
+ * Resolve the frontend base URL embedded in certificate QR codes.
+ *
+ * Priority:
+ *  1. Non-localhost browser Origin/Referer (e.g. Vercel, custom domain, or LAN IP)
+ *  2. Non-localhost PUBLIC_FRONTEND_URL / FRONTEND_URL env var
+ *  3. Localhost Origin/Referer or FRONTEND_URL rewritten to the machine's LAN IP
+ *  4. Request host (rewritten to LAN IP if localhost) or production Vercel fallback
+ */
+function resolveVerificationBaseUrl(req) {
+    const reqOrigin = extractRequestOrigin(req);
+    const envFrontend = (process.env.PUBLIC_FRONTEND_URL || process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+    const envAppBase = (process.env.APP_BASE_URL || '').trim().replace(/\/+$/, '');
+
+    if (reqOrigin && !isLocalhostUrl(reqOrigin)) {
+        return reqOrigin;
+    }
+    if (envFrontend && !isLocalhostUrl(envFrontend)) {
+        return envFrontend;
+    }
+    if (reqOrigin) {
+        return replaceLocalhostWithLan(reqOrigin);
+    }
+    if (envFrontend) {
+        return replaceLocalhostWithLan(envFrontend);
+    }
+    if (envAppBase && !isLocalhostUrl(envAppBase)) {
+        return envAppBase;
+    }
+    if (req && req.get && req.get('host')) {
+        return replaceLocalhostWithLan(`${req.protocol}://${req.get('host')}`);
+    }
+    return DEFAULT_PUBLIC_FRONTEND_URL;
+}
 
 // ── Palette (fixed for every certificate) ────────────────────────────────────
 const C = {
@@ -145,18 +255,14 @@ async function generateCertificatePdf({
     const filePath = path.join(certsDir, filename);
 
     // ── Verification URL (QR code target) ────────────────────────────────────
-    // Always points to the React frontend /verify-certificate/:id route.
-    // This URL must be publicly reachable (Vercel = global HTTPS).
-    //
-    // Priority:
-    //   1. FRONTEND_URL env var (set on Render dashboard for production)
-    //   2. Hard-coded Vercel URL — guarantees QR codes always work even if
-    //      the env var is missing from the deployment environment.
-    const frontendBase = (
-        process.env.FRONTEND_URL ||
-        'https://asamnew-emare-elearning.vercel.app'
-    ).replace(/\/+$/, '');
-    const verifyUrl = `${frontendBase}/verify-certificate/${certificateId}`;
+    // Points to the React frontend /verify-certificate/:id route.
+    // Uses verificationBaseUrl when passed by the request controller, and never
+    // leaves `localhost`/`127.0.0.1` in the QR code so mobile phones can scan it.
+    const rawBase = (verificationBaseUrl || resolveVerificationBaseUrl(null) || DEFAULT_PUBLIC_FRONTEND_URL)
+        .trim()
+        .replace(/\/+$/, '');
+    const frontendBase = replaceLocalhostWithLan(rawBase);
+    const verifyUrl = `${frontendBase}/verify-certificate/${encodeURIComponent(certificateId)}`;
 
     // ── Date strings ──────────────────────────────────────────────────────────
     const issueDateStr = new Date(issueDate || Date.now()).toLocaleDateString('en-US', {
@@ -515,4 +621,10 @@ async function generateCertificatePdf({
     });
 }
 
-module.exports = { generateCertificatePdf, generateCertificateId };
+module.exports = {
+    generateCertificatePdf,
+    generateCertificateId,
+    resolveVerificationBaseUrl,
+    replaceLocalhostWithLan,
+    getLanIp
+};
